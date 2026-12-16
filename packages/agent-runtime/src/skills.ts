@@ -124,7 +124,7 @@ export class SkillRegistry {
           if (!existing?.isDirectory() || existing.isSymbolicLink()) throw e;
           for (const file of files) {
             const target = path.join(directory, file.path);
-            if ((await lstat(target)).isSymbolicLink() || await readFile(target, "utf8") !== file.content) throw e;
+            if ((await lstat(target)).isSymbolicLink() || !(await readFile(target)).equals(Buffer.from(file.content))) throw e;
           }
         } else
         if (

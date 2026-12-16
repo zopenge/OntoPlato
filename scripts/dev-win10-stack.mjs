@@ -128,6 +128,7 @@ export async function runStack(config, command, debug) {
   }
   if (command !== "up") {
     const state = await control(pipe, command);
+    if (command === "down" && state !== "stopped") throw new Error(`Windows stack: ${state}`);
     console.log(`Windows stack: ${state}`);
     console.log(`PostgreSQL: ${await managePostgres(config, "status")}`);
     if (state !== "stopped" && command === "status") {

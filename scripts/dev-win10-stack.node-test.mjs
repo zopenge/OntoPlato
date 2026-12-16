@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer as createPipe } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -40,6 +42,21 @@ test("service credentials persist in the native data root and callbacks follow t
 });
 
 const python = process.platform === "win32" && process.env.WIN10_TEST_PYTHON;
+test("down propagates failed cleanup from the checkout control pipe", { skip: process.platform !== "win32" }, async t => {
+  const { runStack } = await import("./dev-win10-stack.mjs");
+  const root = mkdtempSync(join(tmpdir(), "win10-stop-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const key = createHash("sha256").update(realpathSync.native(root).toLowerCase()).digest("hex");
+  const pipe = createPipe(socket => socket.once("data", command => {
+    assert.equal(command.toString().trim(), "down");
+    socket.end("shutdown failed");
+  }));
+  pipe.listen(`\\\\.\\pipe\\ontoplato-dev-${key}`);
+  await once(pipe, "listening");
+  t.after(() => pipe.close());
+  await assert.rejects(runStack(loadWin10Config(root, {}), "down"), /shutdown failed/);
+});
+
 test("Windows build preparation uses the selected Node and pnpm even outside PATH", { skip: process.platform !== "win32" }, async t => {
   const { buildWorkbenchPanels, buildWorkbenchSkills } = await import("./dev-command.mjs");
   const root = mkdtempSync(join(tmpdir(), "win10 tools & 空格-"));
