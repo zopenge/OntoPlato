@@ -35,6 +35,14 @@ The agent runtime runs in a Docker container with a Linux session sandbox. Set `
 
 The Node service reads `.env` at the repository root (process environment variables take precedence) and writes runtime data to `data/`. Ontology Manager requests are proxied through the gateway to the data engine. When running `pnpm dev` alone, the Java data engine and PostgreSQL must be started separately.
 
+## Windows 10 native development preflight
+
+Run `pnpm dev:win10 check` from the repository root on Windows 10 x64 to check tools and local ports. The check reads installation information and briefly binds loopback ports. It does not start services or initialize a database.
+
+1. Prepare Node.js 24+, pnpm 9+, Git for Windows (including Git Bash), JDK 21, PostgreSQL 17 with pgvector, Python 3.10 with `litellm`, `uvicorn`, `starlette`, and `httpx`, and the Codex CLI. Run `pnpm install --frozen-lockfile` to install workspace dependencies including PI. The check also verifies the repository's Maven Wrapper files.
+2. To specify tool locations or ports, copy `.env.win10.example` to `.env.win10` and edit the settings in the template. Relative paths resolve from the repository root. Process variables take precedence over `.env.win10`; the check ignores `.env`. Use `WIN10_JAVA_HOME` to override `JAVA_HOME` and `PG_BIN` for the PostgreSQL `bin` directory. Python lookup tries `AGENT_RUNTIME_PYTHON`, then `data/gateway-venv/Scripts/python.exe`, then `PATH`.
+3. Run `pnpm dev:win10 check --debug` to include the three debug ports. Success returns exit code `0`. For each `[error]`, install the missing dependency, correct the path, or change the busy port as indicated and retry. Delete `.env.win10` to remove file overrides.
+
 ## Local development (Java data engine)
 
 Instance graph browsing queries the data source on demand; startup neither scans business tables nor builds an in-memory instance graph. Overview counts instances per `inStarChart` object type and then proportionally reads at most 500 records using the largest-remainder method (ties broken by class name); if the total is 500 or less all records are returned, and very small classes may have no overview nodes while remaining searchable. Overview reads at most 2,000 relationships between sampled records; search returns up to 50 matches, and neighborhood expansion returns 100 relationships per page. Queries are read-only with a 10-second per-statement timeout and a shared concurrency limit of 4. Refreshing the overview recounts instances and caches the statistics for 60 seconds; full connection counts and connectivity statistics are not computed during browsing.

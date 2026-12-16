@@ -35,6 +35,14 @@ agent 运行时运行在带 Linux 会话沙箱的 Docker 容器中。在仓库�
 
 Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行数据写入 `data/`。本体管理器请求经由网关转发到数据引擎。单独运行 `pnpm dev` 时，Java 数据引擎与 PostgreSQL 需另行就绪。
 
+## Windows 10 原生开发预检
+
+在 Windows 10 x64 的仓库根目录运行 `pnpm dev:win10 check`，检查工具和本机端口。预检只读取安装信息并短暂绑定回环端口，不启动服务或初始化数据库。
+
+1. 准备 Node.js 24+、pnpm 9+、Git for Windows（含 Git Bash）、JDK 21、PostgreSQL 17（含 pgvector）、Python 3.10（含 `litellm`、`uvicorn`、`starlette`、`httpx`）和 Codex CLI。执行 `pnpm install --frozen-lockfile` 安装工作区依赖（含 PI）。预检也会检查仓库内的 Maven Wrapper 文件。
+2. 如需指定工具位置或端口，复制 `.env.win10.example` 为 `.env.win10`，按模板填写。相对路径从仓库根目录解析。进程环境变量优先于 `.env.win10`，预检不读取 `.env`。可用 `WIN10_JAVA_HOME` 覆盖 `JAVA_HOME`，用 `PG_BIN` 指定 PostgreSQL 的 `bin` 目录。Python 优先使用 `AGENT_RUNTIME_PYTHON`，其次是 `data/gateway-venv/Scripts/python.exe`，最后查找 `PATH`。
+3. 运行 `pnpm dev:win10 check --debug` 可追加检查三个调试端口。成功时退出码为 `0`。如遇 `[error]`，按提示补齐依赖、修正路径或更改被占用的端口后重试。删除 `.env.win10` 可撤销文件覆盖。
+
 ## 本地开发（Java 数据引擎）
 
 实例图谱浏览按需查询数据源，启动时不扫描业务表也不在内存中构建实例图谱。概览会统计每个 `inStarChart` 对象类型的实例数，再按最大余数法按比例最多读取 500 条记录（并列按类名排序）；总数不超过 500 时全部返回，极小类可能没有概览节点但仍可搜索。概览最多读取采样记录间的 2,000 条关系；搜索最多返回 50 条匹配，邻域展开每页返回 100 条关系。查询为只读，单语句超时 10 秒，共享 4 并发上限。刷新概览会重新计数并把统计结果缓存 60 秒；浏览期间不计算全量连接数和连通性统计。

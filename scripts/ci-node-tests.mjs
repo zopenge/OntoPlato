@@ -3,6 +3,7 @@
 // Dockerized `scripts/ci-test.sh`, and `.github/workflows/pr-checks.yml`.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { pnpmInvocation } from "./pnpm-invocation.mjs";
 
 export const PREBUILD_PACKAGE = "@ontomato/skill-scripts";
 export const CONTRACTS_PACKAGE = "@ontomato/contracts";
@@ -43,8 +44,9 @@ export function catchAllPackageExclusions(includeDedicated = true) {
   ];
 }
 
-function runPnpm(args) {
-  const result = spawnSync("pnpm", args, { stdio: "inherit" });
+function runPnpm(options) {
+  const { command, args, verbatim } = pnpmInvocation(options);
+  const result = spawnSync(command, args, { stdio: "inherit", windowsVerbatimArguments: verbatim });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }

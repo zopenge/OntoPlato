@@ -1,0 +1,128 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { pnpmInvocation } from "./pnpm-invocation.mjs";
+
+const versions = {
+  node: [/^v(\d+)\./m, major => major >= 24, "Node.js 24+"],
+  pnpm: [/^(\d+)\./m, major => major >= 9, "pnpm 9+"],
+  java: [/^(?:openjdk|java) version "(\d+)\b/m, major => major === 21, "JDK 21"],
+  javac: [/^javac (\d+)\b/m, major => major === 21, "JDK 21"],
+  postgres: [/^postgres \(PostgreSQL\) (\d+)\b/m, major => major === 17, "PostgreSQL 17"],
+  python: [/^Python 3\.10\./m, () => true, "Python 3.10"],
+  bash: [/^GNU bash, version .*msys/m, () => true, "Git Bash (MSYS)"],
+  codex: [/^codex-cli \d+\./m, () => true, "Codex CLI"],
+  git: [/^git version \d+\./m, () => true, "Git"],
+};
+
+export function validateVersion(name, text) {
+  const [pattern, valid, expected] = versions[name];
+  const match = pattern.exec(text);
+  if (!match || !valid(Number(match[1]))) throw new Error(`expected ${expected}, got ${text.split(/\r?\n/)[0]}`);
+  return text.slice(match.index).split(/\r?\n/)[0];
+}
+
+function isFile(file) {
+  return statSync(file, { throwIfNoEntry: false })?.isFile();
+}
+
+function requireFile(file) {
+  if (!isFile(file)) throw new Error(`missing ${file}`);
+  return file;
+}
+
+export function checkPgvector(bin) {
+  const ext = join(bin, "..", "share", "extension");
+  const control = readFileSync(requireFile(join(ext, "vector.control")), "utf8");
+  const version = /^\s*default_version\s*=\s*'([\d.]+)'/m.exec(control)?.[1];
+  if (!version) throw new Error("missing default_version in vector.control");
+  requireFile(join(ext, `vector--${version}.sql`));
+  requireFile(join(bin, "..", "lib", "vector.dll"));
+  return version;
+}
+
+function run(file, args, batch = false) {
+  const invocation = batch ? pnpmInvocation(args, file) : { command: file, args };
+  const result = spawnSync(invocation.command, invocation.args, {
+    windowsVerbatimArguments: invocation.verbatim, windowsHide: true, timeout: 10000,
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error) throw result.error;
+  const text = `${result.stdout}\n${result.stderr}`.trim();
+  if (result.status !== 0) throw new Error(`${file} exited ${result.status}: ${text.split(/\r?\n/)[0]}`);
+  return text;
+}
+
+export function checkWin10Tools({ root, tools }) {
+  const found = [], errors = [];
+  const path = (process.env.PATH || "").split(delimiter).filter(Boolean);
+  const programFiles = process.env.ProgramFiles || "C:/Program Files";
+  const fromPath = name => path.map(dir => join(dir.replace(/^"|"$/g, ""), name)).find(isFile);
+  function check(label, repair, probe) {
+    try {
+      found.push(`${label}: ${probe()}`);
+    } catch (error) {
+      errors.push(`${label}: ${error.message}. ${repair}`);
+    }
+  }
+  function version(name, file, args = ["--version"]) {
+    requireFile(file);
+    const output = run(file, args, name === "pnpm");
+    return `${validateVersion(name, output)} (${file})`;
+  }
+  check("Node.js", "Set NODE_EXE to node.exe", () => version("node", tools.node || process.execPath));
+  check("pnpm", "Set PNPM_EXE to pnpm.cmd or pnpm.exe", () =>
+    version("pnpm", tools.pnpm || fromPath("pnpm.cmd") || fromPath("pnpm.exe") || "pnpm.cmd"));
+  check("Git", "Add Git for Windows to PATH", () => version("git", fromPath("git.exe") || "git.exe"));
+  check("Git Bash", "Set GIT_BASH to Git for Windows bin/bash.exe", () => {
+    const git = fromPath("git.exe");
+    const candidates = [join(programFiles, "Git/bin/bash.exe")];
+    if (git) candidates.unshift(join(dirname(git), "../bin/bash.exe"));
+    return version("bash", tools.bash || candidates.find(isFile) || fromPath("bash.exe") || "bash.exe");
+  });
+  check("JDK 21", "Set WIN10_JAVA_HOME to the JDK directory", () => {
+    const compiler = fromPath("javac.exe");
+    const bin = tools.javaHome ? join(tools.javaHome, "bin") : compiler ? dirname(compiler) : join(programFiles, "Java/jdk-21/bin");
+    version("java", join(bin, "java.exe"), ["-version"]);
+    return version("javac", join(bin, "javac.exe"), ["-version"]);
+  });
+  check("PostgreSQL 17 + pgvector", "Set PG_BIN to the PostgreSQL 17 bin directory and install pgvector", () => {
+    const postgres = fromPath("postgres.exe");
+    const bin = tools.pgBin || (postgres ? dirname(postgres) : join(programFiles, "PostgreSQL/17/bin"));
+    const server = version("postgres", join(bin, "postgres.exe"));
+    for (const tool of ["pg_ctl", "initdb", "psql", "createdb", "pg_isready"]) requireFile(join(bin, `${tool}.exe`));
+    return `${server}, pgvector ${checkPgvector(bin)}`;
+  });
+  check("Python gateway", "Set AGENT_RUNTIME_PYTHON to Python 3.10 with litellm, uvicorn, starlette and httpx", () => {
+    const venv = join(root, "data/gateway-venv/Scripts/python.exe");
+    const python = tools.python || (isFile(venv) ? venv : fromPath("python.exe") || "python.exe");
+    const info = version("python", python);
+    run(python, ["-B", "-c", [
+      "from importlib.util import find_spec",
+      "missing = [m for m in ('litellm', 'uvicorn', 'starlette', 'httpx') if not find_spec(m)]",
+      "if missing: raise SystemExit('missing ' + ', '.join(missing))",
+    ].join("\n")]);
+    return info;
+  });
+  check("Codex", "Set CODEX_EXE to the Codex CLI", () =>
+    version("codex", tools.codex || fromPath("codex.exe") || "codex.exe"));
+  check("Maven wrapper", "Restore the repository Maven wrapper", () => {
+    requireFile(join(root, ".mvn/wrapper/maven-wrapper.properties"));
+    return requireFile(join(root, "mvnw.cmd"));
+  });
+  check("Workspace", "Run pnpm install --frozen-lockfile", () => {
+    for (const module of ["workbench/node_modules/vite/bin/vite.js", "workbench/node_modules/tsx/dist/cli.mjs", "agent-runtime/node_modules/tsx/dist/cli.mjs"]) {
+      requireFile(join(root, "apps", module));
+    }
+    return "Vite and tsx";
+  });
+  check("PI", "Run pnpm install --frozen-lockfile", () => {
+    const dir = join(root, "packages/agent-runtime/node_modules/@earendil-works/pi-coding-agent");
+    const pkg = JSON.parse(readFileSync(requireFile(join(dir, "package.json")), "utf8"));
+    const entry = requireFile(join(dir, pkg.main));
+    // The PI adapter imports the bundled SDK next to the package entry point.
+    requireFile(join(dirname(entry), "bundle/index.js"));
+    return `${pkg.name} ${pkg.version}`;
+  });
+  return { found, errors };
+}

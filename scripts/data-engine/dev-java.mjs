@@ -14,65 +14,13 @@ import { parseEnv } from "node:util";
 import { holdForeground } from "../dev-command.mjs";
 import { dockerHostUrl } from "../dev-runtime.mjs";
 import { stageResources } from "./build-images.mjs";
+import { batchInvocation as mavenInvocation } from "../batch-invocation.mjs";
+
+export { mavenInvocation };
 
 // The official Maven wrapper pair shipped by the reactor root.
 export function mavenWrapper(root, platform = process.platform) {
   return join(root, platform === "win32" ? "mvnw.cmd" : "mvnw");
-}
-
-// A .cmd file is a batch script, not an executable Node can start on its own, and Node would join
-// file and arguments into one unescaped string. Windows therefore runs cmd.exe /c with the same
-// per-argument escaping npm's cross-spawn applies: quotes and cmd meta characters (spaces included)
-// are caret escaped, trailing backslashes are doubled, and the line is passed verbatim so Node
-// never re-splits or re-joins a user Maven argument. Non-Windows keeps the direct exec. Whether
-// cmd.exe preserves the arguments is covered by the Windows-only fake-wrapper test; the real
-// Maven wrapper remains part of Windows integration verification.
-//
-// Escaping transcribed from cross-spawn 7.0.6 lib/util/escape.js, MIT License,
-// Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio>.
-//
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-//
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-// THE SOFTWARE.
-const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
-
-function cmdArgument(value) {
-  const arg = value
-    .replace(/(?=(\\+?)?)\1"/g, '$1$1\\"')
-    .replace(/(?=(\\+?)?)\1$/, "$1$1");
-  return `"${arg}"`.replace(CMD_META, "^$1");
-}
-
-export function mavenInvocation(
-  wrapper,
-  args,
-  platform = process.platform,
-  comspec = process.env.ComSpec || "cmd.exe",
-) {
-  if (platform !== "win32") return { command: wrapper, args, verbatim: false };
-  const line = [
-    wrapper.replace(CMD_META, "^$1"),
-    ...args.map(cmdArgument),
-  ].join(" ");
-  return {
-    command: comspec,
-    args: ["/d", "/s", "/c", `"${line}"`],
-    verbatim: true,
-  };
 }
 
 export const readDotEnv = parseEnv;
