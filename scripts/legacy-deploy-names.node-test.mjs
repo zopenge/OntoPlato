@@ -49,6 +49,7 @@ function isAllowedLegacyLine(file, lineText) {
   if (file === "scripts/gateway-routing_test.py" && lineText.includes('"data-agent"')) {
     return true;
   }
+  if (file === "scripts/dev-win10-web.node-test.mjs" && lineText.includes('"/data-agent/sso/publicKey?')) return true;
   if (
     file === "scripts/deploy-runtime_test.py" &&
     (lineText.includes('LEGACY_API_PREFIX"], "data-agent"') ||
@@ -190,7 +191,7 @@ test("operational deployment files, runtime defaults, and docs do not hardcode l
   const violations = [];
   for (const file of surfaces) {
     if (file === SELF) continue;
-    const rel = relative(ROOT, join(ROOT, file));
+    const rel = relative(ROOT, join(ROOT, file)).replaceAll("\\", "/");
     for (const hit of linesWithMatches(rel, legacyNames)) {
       if (isAllowedLegacyLine(rel, hit.text)) continue;
       violations.push(`${hit.file}:${hit.line}: ${hit.text}`);

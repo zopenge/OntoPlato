@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { loadWin10Config } from "./dev-win10.mjs";
 
@@ -38,6 +39,19 @@ test("service credentials persist in the native data root and callbacks follow t
 });
 
 const python = process.platform === "win32" && process.env.WIN10_TEST_PYTHON;
+test("Workbench waits for a concurrently reloading runtime before registering skills", async t => {
+  const { waitForNativeRuntime } = await import("./dev-win10-runtime-ready.mjs");
+  let attempts = 0;
+  const runtime = createServer((request, response) => {
+    assert.equal(request.url, "/health");
+    response.writeHead(++attempts === 1 ? 503 : 200).end();
+  });
+  runtime.listen(0, "127.0.0.1");
+  await once(runtime, "listening");
+  t.after(() => runtime.close());
+  await waitForNativeRuntime(`http://127.0.0.1:${runtime.address().port}`);
+  assert.equal(attempts, 2);
+});
 test("the Windows job closes its descendant on launcher exit", { skip: !python, timeout: 15000 }, async t => {
   const child = spawn(python, [join(import.meta.dirname, "dev-win10-job.py"), process.execPath, "-e",
     "console.log(process.pid); setInterval(()=>{}, 1000)"], { windowsHide: true });

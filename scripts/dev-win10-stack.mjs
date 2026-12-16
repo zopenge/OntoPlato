@@ -5,6 +5,8 @@ import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, s
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { buildWorkbenchPanels, buildWorkbenchSkills } from "./dev-command.mjs";
 import { checkWin10Ports, checkWin10Tools } from "./dev-win10.mjs";
 import { resolveWin10Tools } from "./dev-win10-tools.mjs";
 import { managePostgres } from "./dev-win10-postgres.mjs";
@@ -32,6 +34,7 @@ export function services({ root, ports, env, model }, debug) {
   const watched = (app, port, entry = "index.ts") => ({
     name: app, cwd: join(root, "apps", app),
     args: ["--watch", "--watch-preserve-output", ...(debug ? [`--inspect=${host}:${port}`] : []),
+      ...(app === "workbench" ? ["--import", pathToFileURL(join(root, "scripts/dev-win10-runtime-ready.mjs")).href] : []),
       "--import", "tsx", join(root, "apps", app, "src", entry)],
   });
   return [
@@ -43,6 +46,10 @@ export function services({ root, ports, env, model }, debug) {
     },
     { ...watched("agent-runtime", ports.AGENT_DEBUG_PORT), extra: model, health: `${env.AGENT_RUNTIME_URL}/health` },
     { ...watched("workbench", ports.WORKBENCH_DEBUG_PORT), health: `${env.WORKBENCH_INTERNAL_URL}/api/health` },
+    {
+      name: "web", cwd: join(root, "apps/workbench"), health: `http://${host}:${ports.DEV_WEB_PORT}/`,
+      args: [join(root, "apps/workbench/node_modules/vite/bin/vite.js"), "--config", join(root, "apps/workbench/web/vite.config.ts")],
+    },
   ];
 }
 
@@ -154,6 +161,11 @@ export async function runStack(config, command, debug) {
     if (existing) delete required.POSTGRES_PORT;
     await checkWin10Ports(required, debug);
     signal.throwIfAborted();
+    state = "building skills, SDK and panels";
+    console.log(`[win10] ${state}`);
+    buildWorkbenchSkills(config.root);
+    buildWorkbenchPanels(config.root);
+    signal.throwIfAborted();
     await managePostgres(config, "up");
     if (!existing) shutdown.push(() => managePostgres(config, "down"));
     mkdirSync(dirs.logs, { recursive: true });
@@ -172,7 +184,7 @@ export async function runStack(config, command, debug) {
     }
     signal.throwIfAborted();
     state = debug ? "ready (debug)" : "ready";
-    console.log(`[win10] ${state}; Ctrl+C or pnpm dev:win10 down to stop`);
+    console.log(`[win10] ${state} at ${config.webUrl}; Ctrl+C or pnpm dev:win10 down to stop`);
     await once(signal, "abort");
     signal.throwIfAborted();
   } catch (error) {

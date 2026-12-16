@@ -2,12 +2,14 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, searchForWorkspaceRoot } from "vite";
 import { entryRecoveryPlugin } from "@ontomato/platform-web/entry-recovery";
 import { workbenchBrowserPlugins } from "../node_modules/@ontomato/apps-sdk/workbench-web-plugins.mjs";
+import { nativeServer } from "./win10-proxy.mjs";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 
 // Web assets are emitted to repository root dist/web for the production Node server.
 export default defineConfig(({ command, mode }) => {
-  const env = { ...loadEnv(mode, fileURLToPath(new URL("../../../", import.meta.url)), ""), ...process.env };
+  const native = process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1";
+  const env = native ? process.env : { ...loadEnv(mode, fileURLToPath(new URL("../../../", import.meta.url)), ""), ...process.env };
   const prefix = env.PUBLIC_BASE_PATH || "";
   return {
     base: command === "serve" ? `${prefix}/` : "./",
@@ -29,6 +31,7 @@ export default defineConfig(({ command, mode }) => {
       fs: {
         allow: [searchForWorkspaceRoot(webRoot)],
       },
+      ...(native ? nativeServer(env) : {}),
     },
   };
 });
