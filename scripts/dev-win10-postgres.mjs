@@ -5,6 +5,7 @@ import {
   renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { checkWin10Ports } from "./dev-win10.mjs";
 import { postgresTools } from "./dev-win10-tools.mjs";
 
@@ -103,6 +104,21 @@ function postgresRunning(bin, dirs) {
   throw new Error(`pg_ctl status failed (${result.status}): ${(result.stderr || result.stdout).trim()}`);
 }
 
+// PostgreSQL writes this launch-specific PID file before recovery starts. A timed-out
+// pg_ctl can leave that postmaster running, or a different instance may own the cluster.
+function ownsPostmaster(dir, launch) {
+  const markerFile = join(dir, launch);
+  const pidFile = join(dir, "postmaster.pid");
+  try {
+    if (!localPath(markerFile)?.isFile() || !localPath(pidFile)?.isFile()) return false;
+    const pid = readFileSync(markerFile, "utf8").trim();
+    return /^\d+$/.test(pid) && pid === readFileSync(pidFile, "utf8").split(/\r?\n/, 1)[0];
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 function provisionDatabases(env, query) {
   // loadWin10Config accepts only simple identifiers, including for the catalog lookup.
   for (const name of [env.POSTGRES_DB, env.DATA_ENGINE_DB]) {
@@ -114,7 +130,7 @@ function provisionDatabases(env, query) {
   }
 }
 
-export async function managePostgres(config, action) {
+export async function managePostgres(config, action, { onStarted, expectedLaunch, startTimeout = 40 } = {}) {
   if (!["up", "status", "down"].includes(action)) throw new Error("Usage: pnpm dev:win10 db up|status|down");
   const { dirs, env, tools, ports } = config;
   const initialCluster = ownedCluster(config);
@@ -124,7 +140,8 @@ export async function managePostgres(config, action) {
   }
   const { bin } = postgresTools(tools.pgBin, { provision: action === "up" });
   const run = pgCommand(bin);
-  const ctl = (command, ...options) => run("pg_ctl", [command, "-D", dirs.postgres, "-w", "-t", "40", ...options]);
+  const ctl = (command, ...options) => run("pg_ctl", [command, "-D", dirs.postgres, "-w", "-t",
+    command === "start" ? String(startTimeout) : "40", ...options]);
   let running = initialCluster && postgresRunning(bin, dirs);
   if (action === "status") {
     if (running) connection(config, run, join(dirs.data, "postgres.password")).verify();
@@ -140,26 +157,33 @@ export async function managePostgres(config, action) {
     const initialized = ownedCluster(config);
     running = initialized && postgresRunning(bin, dirs);
     if (action === "down" && !running) return "stopped";
+    if (expectedLaunch && !ownsPostmaster(dirs.postgres, expectedLaunch)) return "running";
     // Let PostgreSQL itself adjudicate stale PID files when acquiring its startup lock.
     if (!initialized) initialize(config, run, passwordFile);
     const { query, verify } = connection(config, run, passwordFile);
-    if (!running) {
-      const log = join(dirs.data, "postgres.log");
-      localPath(log);
-      ctl("start", "-l", log, "-o", `-h ${env.POSTGRES_HOST} -p ${env.POSTGRES_PORT}`);
-    }
+    const launch = running ? undefined : `win10-${randomBytes(16).toString("hex")}.pid`;
     try {
+      if (launch) {
+        const log = join(dirs.data, "postgres.log");
+        localPath(log);
+        ctl("start", "-l", log, "-o", `-h ${env.POSTGRES_HOST} -p ${env.POSTGRES_PORT} -c external_pid_file=${launch}`);
+        if (!ownsPostmaster(dirs.postgres, launch)) throw new Error("Cannot confirm ownership of the new PostgreSQL instance");
+      }
       verify();
       if (action === "up") provisionDatabases(env, query);
     } catch (error) {
-      // Only a successful pg_ctl start in this invocation gives us ownership of cleanup.
-      if (!running) ctl("stop", "-m", "fast");
+      if (launch) {
+        const deadline = Date.now() + 5000;
+        while (!ownsPostmaster(dirs.postgres, launch) && Date.now() < deadline) await delay(100);
+        if (ownsPostmaster(dirs.postgres, launch)) ctl("stop", "-m", "fast");
+      }
       throw error;
     }
     if (action === "down") {
       ctl("stop", "-m", "fast");
       return "stopped";
     }
+    if (launch) onStarted?.(() => managePostgres(config, "down", { expectedLaunch: launch }));
     return "running";
   } finally {
     rmdirSync(lock);

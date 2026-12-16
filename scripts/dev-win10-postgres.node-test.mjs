@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -118,6 +119,13 @@ test("Windows CLI provisions both databases, preserves a vector across restart a
   assert.match(run("status"), /running/);
   run("down");
   assert.match(run("down"), /stopped/);
+  // Expire the wait immediately, while still launching the real postmaster.
+  const { managePostgres } = await import("./dev-win10-postgres.mjs");
+  const config = loadWin10Config(root, env);
+  await assert.rejects(managePostgres(config, "up", { startTimeout: 0 }), /pg_ctl failed/);
+  await delay(1000);
+  assert.match(run("status"), /stopped/);
+  assert.equal(existsSync(join(config.dirs.postgres, "postmaster.pid")), false);
   const passwordFile = join(root, "data/win10/postgres.password");
   writeFileSync(passwordFile, "invalid-local-password\n");
   try {
@@ -130,8 +138,22 @@ test("Windows CLI provisions both databases, preserves a vector across restart a
   writeFileSync(join(root, "data/win10/postgres/postmaster.pid"), "4294967295\n");
   assert.match(run("status"), /stopped/);
   unlinkSync(join(root, "data/win10/postgres/postmaster.pid"));
+  const shutdown = [];
+  const acquire = () => managePostgres(config, "up", { onStarted: release => shutdown.push(release) });
+  // An independent db up between preflight and acquisition keeps ownership.
   run("up");
+  await acquire();
+  for (const release of shutdown.splice(0)) await release();
   assert.equal(query("dev_engine", "SELECT v <-> '[0,0]'::vector FROM sample"), "5");
   run("down");
+  await acquire();
+  assert.equal(shutdown.length, 1);
+  run("down");
+  run("up");
+  await shutdown.pop()();
+  assert.match(run("status"), /running/);
+  run("down");
+  await acquire();
+  await shutdown.pop()();
   assert.match(run("status"), /stopped/);
 });

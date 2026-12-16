@@ -169,8 +169,7 @@ export async function runStack(config, command, debug) {
     buildWorkbenchSkills(config.root, config.tools);
     buildWorkbenchPanels(config.root, config.tools);
     signal.throwIfAborted();
-    await managePostgres(config, "up");
-    if (!existing) shutdown.push(() => managePostgres(config, "down"));
+    await managePostgres(config, "up", { onStarted: release => shutdown.push(release) });
     mkdirSync(dirs.logs, { recursive: true });
     const env = serviceEnvironment(config);
     for (const service of group) {
