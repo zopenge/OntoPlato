@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import {
   chmodSync,
   copyFileSync,
@@ -13,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { checkBuiltinPanelSource } from "../../skills/en/ontoplato-app-builder/scripts/panel-check.mjs";
@@ -145,24 +146,28 @@ if (args[0] === "version") {
 function fakeDocker(t, root) {
   const bin = join(root, ".build/fakebin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "docker"), FAKE);
-  chmodSync(join(bin, "docker"), 0o755);
+  writeFileSync(join(bin, "docker.mjs"), FAKE);
   const state = join(root, ".build/fakestate");
   mkdirSync(state, { recursive: true });
   return { bin, state };
 }
 
 async function withDocker(env, fn) {
-  const savedPath = process.env.PATH;
+  const nativeSpawn = childProcess.spawnSync;
+  // Windows cannot execute a shebang stub. Keep the real CLI out of the fixture on every OS.
+  childProcess.spawnSync = (command, args, options) => command === "docker"
+    ? nativeSpawn(process.execPath, [join(env.bin, "docker.mjs"), ...args], options)
+    : nativeSpawn(command, args, options);
+  syncBuiltinESMExports();
   const saved = {};
   for (const key of ["FAKE_DIR", "FAKE_MODE"]) saved[key] = process.env[key];
-  process.env.PATH = `${env.bin}${delimiter}${savedPath}`;
   process.env.FAKE_DIR = env.state;
   if (env.mode) process.env.FAKE_MODE = env.mode;
   try {
     await fn();
   } finally {
-    process.env.PATH = savedPath;
+    childProcess.spawnSync = nativeSpawn;
+    syncBuiltinESMExports();
     for (const key of Object.keys(saved)) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
@@ -287,10 +292,12 @@ test("the app launcher fills Python commands only when unset; explicit and empty
     '#!/bin/sh\nprintf "replay=%s hot=%s\\n" "$ABC_REPLAY_PYTHON_COMMAND" "$HOT_REPORT_PYTHON_COMMAND"\n',
   );
   chmodSync(join(dir, "node"), 0o755);
+  const shell = process.platform === "win32" ? process.env.GIT_BASH || "C:/Program Files/Git/bin/bash.exe" : "/bin/sh";
   const run = (extra) =>
-    spawnSync("/bin/sh", [launch], {
+    spawnSync(shell, ["-c", 'export PATH="$PWD:/usr/bin:/bin"; ' + readFileSync(launch, "utf8").replaceAll("\r\n", "\n")], {
+      cwd: dir,
       encoding: "utf8",
-      env: { PATH: `${dir}:/usr/bin:/bin`, ...extra },
+      env: { ...extra },
     });
   const cases = [
     [{ ABC_REPLAY_PYTHON_COMMAND: "", HOT_REPORT_PYTHON_COMMAND: "custom-hot" }, "replay= hot=custom-hot\n"],
@@ -563,7 +570,7 @@ test("every shipped builtin panel and application entry passes stageBuiltinPanel
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
   const outDir = mkdtempSync(join(tmpdir(), "shipped-builtin-panels-"));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
-  const tsxLoader = join(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+  const tsxLoader = pathToFileURL(join(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
   const script = `
     import { existsSync, readdirSync, readFileSync } from "node:fs";
     import { join } from "node:path";

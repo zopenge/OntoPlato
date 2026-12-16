@@ -244,7 +244,7 @@ const contents = [
 
 if (process.argv.includes("--check")) {
   for (const guide of guides) {
-    assert.equal(await readFile(guide, "utf8"), contents, "Regenerate the panel authoring field reference");
+    assert.equal((await readFile(guide, "utf8")).replaceAll("\r\n", "\n"), contents, "Regenerate the panel authoring field reference");
   }
 } else {
   for (const guide of guides) {

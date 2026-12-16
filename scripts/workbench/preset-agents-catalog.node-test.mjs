@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   PRESET_AGENTS_CATALOG_PATH,
   PRESET_AGENTS_CATALOG_RELATIVE_PATH,
@@ -11,7 +11,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
-const TSX_LOADER = join(REPO_ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+const TSX_LOADER = pathToFileURL(join(REPO_ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
 const GENERATOR_SCRIPT = join(HERE, "generate-preset-agents-catalog.mjs");
 
 function runGenerator(args = []) {
@@ -27,7 +27,7 @@ test("preset-agents.generated.json matches preset-definitions.ts byte-for-byte",
     true,
     `Expected generated catalog at ${PRESET_AGENTS_CATALOG_RELATIVE_PATH}`,
   );
-  const onDisk = readFileSync(PRESET_AGENTS_CATALOG_PATH, "utf8");
+  const onDisk = readFileSync(PRESET_AGENTS_CATALOG_PATH, "utf8").replaceAll("\r\n", "\n");
   const freshlyGenerated = runGenerator(["--stdout"]);
   assert.equal(
     onDisk,

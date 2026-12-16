@@ -103,7 +103,7 @@ async function main(args) {
         `Missing generated catalog at ${BUILTIN_CATALOG_RELATIVE_PATH}. Run 'pnpm build:builtin-catalog' to generate it.`,
       );
     }
-    const existing = readFileSync(BUILTIN_CATALOG_PATH, "utf8");
+    const existing = readFileSync(BUILTIN_CATALOG_PATH, "utf8").replaceAll("\r\n", "\n");
     if (existing !== serialized) {
       throw new Error(
         `Generated catalog drift detected in ${BUILTIN_CATALOG_RELATIVE_PATH}. Run 'pnpm build:builtin-catalog' to update it.`,

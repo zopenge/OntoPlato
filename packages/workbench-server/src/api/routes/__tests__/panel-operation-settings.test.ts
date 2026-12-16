@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import nodePath from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import express from "express";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
@@ -32,7 +32,7 @@ async function listen(app:express.Express) {
 beforeAll(async()=>{
  const actor={id:actorId,domainId:"domain"};
  const repo=nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)),"../../../../../..");
- gateway=spawn(process.execPath,["--import",createRequire(nodePath.join(repo,"packages/agent-runtime/package.json")).resolve("tsx"),
+ gateway=spawn(process.execPath,["--import",pathToFileURL(createRequire(nodePath.join(repo,"packages/agent-runtime/package.json")).resolve("tsx")).href,
    nodePath.join(repo,"packages/agent-runtime/src/__tests__/fixtures/channel-gateway.ts")],{
    env:{...process.env,TEST_CHANNEL_SESSION_ID:sessionId,TEST_CHANNEL_ACTOR_ID:actorId},stdio:["ignore","pipe","pipe"],
  });

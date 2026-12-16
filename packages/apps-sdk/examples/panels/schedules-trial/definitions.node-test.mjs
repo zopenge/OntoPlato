@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 
@@ -20,9 +20,9 @@ const ROOT = join(HERE, "../../../../..");
 
 async function taken(check) {
   const { stdout } = await promisify(execFile)(process.execPath, [
-    "--import", join(ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs"), "--input-type=module", "-e", `
+    "--import", pathToFileURL(join(ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href, "--input-type=module", "-e", `
       import * as panels from "@ontomato/contracts/product-panels";
-      import * as trial from ${JSON.stringify(join(HERE, "definitions.mjs"))};
+      import * as trial from ${JSON.stringify(pathToFileURL(join(HERE, "definitions.mjs")).href)};
       console.log(JSON.stringify(await (${check})(panels, trial)));
     `,
   ], { cwd: HERE });

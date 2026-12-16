@@ -70,8 +70,9 @@ function isRuntimeOnlyArtifact(relPath) {
   return false;
 }
 
-function sha256File(filePath) {
-  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+function sha256File(filePath, markdown = false) {
+  const bytes = fs.readFileSync(filePath);
+  return crypto.createHash("sha256").update(markdown ? bytes.toString("utf8").replaceAll("\r\n", "\n") : bytes).digest("hex");
 }
 
 function walkTree(dir, baseDir, errors, files = []) {
@@ -190,7 +191,7 @@ function collectMarkdownHashes(zhFiles) {
   const entries = {};
   for (const rel of zhFiles) {
     if (!rel.toLowerCase().endsWith(".md")) continue;
-    entries[rel] = sha256File(path.join(ZH_ROOT, rel));
+    entries[rel] = sha256File(path.join(ZH_ROOT, rel), true);
   }
   return entries;
 }

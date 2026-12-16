@@ -7,9 +7,10 @@ import { test } from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 
 const run = promisify(execFile);
-const source = new URL("../skills/en/ontoplato-query/scripts/ontomato.mjs", import.meta.url).pathname;
+const source = fileURLToPath(new URL("../skills/en/ontoplato-query/scripts/ontomato.mjs", import.meta.url));
 
 async function withQueryClient(handler, body) {
   const requests = [];

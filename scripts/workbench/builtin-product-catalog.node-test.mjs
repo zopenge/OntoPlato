@@ -14,7 +14,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
-const TSX_LOADER = join(REPO_ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+const TSX_LOADER = pathToFileURL(join(REPO_ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
 const GENERATOR_SCRIPT = join(HERE, "generate-builtin-product-catalog.mjs");
 const BUILTIN_PREFIX = "builtin-product-";
 
@@ -49,7 +49,7 @@ test("builtin-product-catalog.generated.json matches live scan byte-for-byte (dr
     true,
     `Expected generated catalog at ${BUILTIN_CATALOG_RELATIVE_PATH}`,
   );
-  const onDisk = readFileSync(BUILTIN_CATALOG_PATH, "utf8");
+  const onDisk = readFileSync(BUILTIN_CATALOG_PATH, "utf8").replaceAll("\r\n", "\n");
   const freshlyGenerated = runGenerator(["--stdout"]);
   assert.equal(
     onDisk,

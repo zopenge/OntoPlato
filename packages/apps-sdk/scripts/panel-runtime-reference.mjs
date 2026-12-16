@@ -290,11 +290,11 @@ const contents = [
   "| URL query parameter (`deepLink: true`) | `primaryKey` (fixed `object`) or `className~primaryKey` (`object-union`) |",
   "| `instance.pageContext.value.selection` item | `{ id, label, ... }` |",
   "",
-].join("\n");
+].join("\n").replaceAll("\r\n", "\n");
 
 if (process.argv.includes("--check")) {
   for (const destination of destinations) {
-    assert.equal(await readFile(destination, "utf8"), contents, "Regenerate the panel runtime reference");
+    assert.equal((await readFile(destination, "utf8")).replaceAll("\r\n", "\n"), contents, "Regenerate the panel runtime reference");
   }
 } else {
   for (const destination of destinations) {

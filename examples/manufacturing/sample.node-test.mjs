@@ -11,7 +11,7 @@ test('sample is repeatable, has valid joins, and reconciles order lines',()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'manufacturing-test-'));
   try {
     for(const name of ['a','b']) {
-      const result=spawnSync('python3',[path.join(root,'generate.py'),'--output',path.join(dir,name)],{encoding:'utf8'});
+      const result=spawnSync(process.env.WIN10_TEST_PYTHON || 'python3',[path.join(root,'generate.py'),'--output',path.join(dir,name)],{encoding:'utf8'});
       assert.equal(result.status,0,result.stderr);
     }
     for(const file of ['data.json','dataset.sql','ontomap.json','expected-results.json'])assert.deepEqual(fs.readFileSync(path.join(dir,'a',file)),fs.readFileSync(path.join(dir,'b',file)));

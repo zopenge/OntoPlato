@@ -44,8 +44,8 @@ test("the reference describes each public overload without publishing its implem
 /** The read results the contracts register, as the platform reads them. */
 /** Every parameter name an owner's read declares, platform or customer ontology. */
 function declaredReadParameters() {
-  const loader = join(HERE, "../contracts/node_modules/tsx/dist/loader.mjs");
-  const source = `import { platformObjectTypes, customerOntologyReads, customerRelationReads } from ${JSON.stringify(join(HERE, "../contracts/src/platform-object-types.ts"))};`
+  const loader = pathToFileURL(join(HERE, "../contracts/node_modules/tsx/dist/loader.mjs")).href;
+  const source = `import { platformObjectTypes, customerOntologyReads, customerRelationReads } from ${JSON.stringify(pathToFileURL(join(HERE, "../contracts/src/platform-object-types.ts")).href)};`
     + "const reads = [...Object.values(platformObjectTypes).flatMap((type) => Object.values(type.reads ?? {})), ...Object.values(customerOntologyReads), ...Object.values(customerRelationReads)];"
     + "console.log(JSON.stringify([...new Set(reads.flatMap((read) => Object.keys(read.params ?? {})))]));";
   return JSON.parse(execFileSync(process.execPath, ["--import", loader, "--input-type=module", "-e", source], { encoding: "utf8" }));

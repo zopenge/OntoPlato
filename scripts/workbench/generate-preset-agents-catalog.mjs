@@ -96,7 +96,7 @@ async function main(args) {
         `Missing generated catalog at ${PRESET_AGENTS_CATALOG_RELATIVE_PATH}. Run 'pnpm build:preset-agents' to generate it.`,
       );
     }
-    const existing = readFileSync(PRESET_AGENTS_CATALOG_PATH, "utf8");
+    const existing = readFileSync(PRESET_AGENTS_CATALOG_PATH, "utf8").replaceAll("\r\n", "\n");
     if (existing !== serialized) {
       throw new Error(
         `Generated catalog drift detected in ${PRESET_AGENTS_CATALOG_RELATIVE_PATH}. Run 'pnpm build:preset-agents' to update it.`,

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -37,8 +37,9 @@ function createFixtureRepo(t, { docContent = "Clean documentation.\n" } = {}) {
   mkdirSync(join(repo, "docs"), { recursive: true });
   mkdirSync(binDir, { recursive: true });
 
-  copyFileSync(REGISTRY_SCRIPT, join(repo, "scripts", "registry.sh"));
-  copyFileSync(RETRY_SCRIPT, join(repo, "scripts", "ci-retry-ghcr.sh"));
+  for (const source of [REGISTRY_SCRIPT, RETRY_SCRIPT]) {
+    writeFileSync(join(repo, "scripts", basename(source)), readFileSync(source, "utf8").replaceAll("\r\n", "\n"));
+  }
   writeFileSync(join(repo, "docs", "guide.md"), docContent);
 
   const dockerStub = join(binDir, "docker");
@@ -46,7 +47,7 @@ function createFixtureRepo(t, { docContent = "Clean documentation.\n" } = {}) {
     dockerStub,
     `#!/usr/bin/env bash
 set -euo pipefail
-printf '%s\\n' "$*" >> "${logFile}"
+printf '%s\\n' "$*" >> "../docker-calls.log"
 `,
   );
   chmodSync(dockerStub, 0o755);
@@ -78,23 +79,24 @@ printf '%s\\n' "$*" >> "${logFile}"
   function runScript(subcommand, { refType, refName, checkout = developSha, builds, expectStatus = 0 }) {
     git(repo, ["checkout", "-q", "--detach", checkout]);
     rmSync(logFile, { force: true });
-    const args = [join(repo, "scripts", "registry.sh"), subcommand];
+    const args = ["scripts/registry.sh", subcommand];
     if (builds) {
       const buildsFile = join(temp, "builds.txt");
       writeFileSync(buildsFile, `${builds.join("\n")}\n`);
-      args.push(buildsFile);
+      args.push("../builds.txt");
     }
     const outputFile = join(temp, "github-output.txt");
     rmSync(outputFile, { force: true });
-    const result = spawnSync("bash", args, {
+    const bash = process.platform === "win32" ? process.env.GIT_BASH || "C:/Program Files/Git/bin/bash.exe" : "bash";
+    const result = spawnSync(bash, ["-c", 'export PATH="$PWD/../bin:$PATH"; exec bash "$@"', "fixture", ...args], {
       cwd: repo,
+      timeout: 30000,
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
         GITHUB_REF_TYPE: refType,
         GITHUB_REF_NAME: refName,
-        GITHUB_OUTPUT: outputFile,
+        GITHUB_OUTPUT: "../github-output.txt",
       },
     });
     assert.equal(

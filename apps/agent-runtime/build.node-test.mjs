@@ -130,7 +130,7 @@ syncBuiltinESMExports();
       process.execPath,
       [
         "--import",
-        fakeDocker,
+        pathToFileURL(fakeDocker).href,
         join(root, "apps/agent-runtime/build.mjs"),
         "--arch",
         "arm64",
@@ -296,7 +296,7 @@ test("notice generation sees the same production store that enters the final ima
   });
   writeFileSync(join(root, "report.json"), JSON.stringify(report));
   execFileSync(
-    "python3",
+    process.env.WIN10_TEST_PYTHON || "python3",
     [
       "-B",
       join(app.repoRoot, "scripts/third_party_notices.py"),

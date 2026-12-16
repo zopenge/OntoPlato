@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const helper = fileURLToPath(new URL("../packages/skill-scripts/src/report/ooxml.py", import.meta.url));
 
 test("OOXML preserves editable charts, text escaping, table geometry, and package relationships", () => {
-  const result = execFileSync("python3", ["-B", "-c", String.raw`
+  const result = execFileSync(process.env.WIN10_TEST_PYTHON || "python3", ["-B", "-c", String.raw`
 import importlib.util, pathlib, sys, tempfile, zipfile, xml.etree.ElementTree as E
 spec = importlib.util.spec_from_file_location("report_ooxml", sys.argv[1])
 o = importlib.util.module_from_spec(spec)
@@ -56,7 +56,7 @@ print("ok")
 });
 
 test("OOXML rejects empty presentations and non-finite chart data", () => {
-  execFileSync("python3", ["-B", "-c", String.raw`
+  execFileSync(process.env.WIN10_TEST_PYTHON || "python3", ["-B", "-c", String.raw`
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("report_ooxml", sys.argv[1])
 o = importlib.util.module_from_spec(spec)

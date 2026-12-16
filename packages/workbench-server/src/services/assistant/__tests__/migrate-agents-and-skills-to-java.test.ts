@@ -329,6 +329,7 @@ describe("migrateAgentsAndSkillsToJavaStorage", () => {
       "utf8",
     );
     fs.symlinkSync("/etc/hosts", path.join(symlinkDir, "escape.txt"));
+    const originalLink = fs.readlinkSync(path.join(symlinkDir, "escape.txt"));
 
     // 4. Missing SKILL.md (must NOT migrate, MUST archive).
     const missingMdDir = path.join(domDir, "missing-md");
@@ -404,7 +405,7 @@ describe("migrateAgentsAndSkillsToJavaStorage", () => {
     const byName = new Map(tarEntries.map(entry => [entry.name, entry]));
     expect(byName.get("dom-a/binary-skill/payload.bin")?.content.equals(badBytes)).toBe(true);
     expect(byName.get("dom-a/symlink-skill/escape.txt")?.typeflag).toBe("2");
-    expect(byName.get("dom-a/symlink-skill/escape.txt")?.linkname).toBe("/etc/hosts");
+    expect(byName.get("dom-a/symlink-skill/escape.txt")?.linkname).toBe(originalLink);
     expect(byName.get("dom-a/missing-md/README.md")?.content.toString("utf8")).toBe("No SKILL.md here\n");
     expect(byName.get("dom-a/oversized-skill/huge.txt")?.content.length).toBe(DOMAIN_SKILL_MAX_PACKAGE_BYTES + 1024);
 

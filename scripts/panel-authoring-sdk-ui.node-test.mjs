@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const TSX_LOADER = join(ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+const TSX_LOADER = pathToFileURL(join(ROOT, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
 const PANEL_CHECK_URL = pathToFileURL(join(ROOT, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")).href;
 const CONTRACTS_CHECK_URL = pathToFileURL(join(ROOT, "packages/contracts/src/panel-check.ts")).href;
 
