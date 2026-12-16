@@ -111,6 +111,28 @@ const of = (kind: string) => calls.filter(([name]) => name === kind).map(([, val
 const placed = (count: number, prefix = "n"): GraphCanvasNode[] =>
   Array.from({ length: count }, (_, index) => ({ id: `${prefix}${index}`, label: `Node ${index}`, x: index * 10, y: 0 }));
 
+it("does not add data if the canvas closes during the initial render", async () => {
+  const wrapper = mount(G6GraphCanvas, { props: { label: "Graph", nodes: placed(2), layout: { type: "preset" } } });
+  wrapper.unmount();
+  await flushPromises();
+  expect(of("add")).toHaveLength(0);
+});
+
+it("stops drawing when the canvas is closed between initial batches", async () => {
+  vi.useFakeTimers();
+  try {
+    const wrapper = mount(G6GraphCanvas, { props: { label: "Graph", nodes: placed(450), layout: { type: "preset" } } });
+    await flushPromises();
+    expect(of("draw")).toHaveLength(1);
+    wrapper.unmount();
+    await vi.runAllTimersAsync();
+    expect(of("draw")).toHaveLength(1);
+    expect(of("add")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("draws a large addition in bounded batches, every edge after both its ends, and reports progress to the end", async () => {
   const nodes = placed(450);
   const edges = nodes.slice(1).map((node) => ({ id: `e-${node.id}`, source: "n0", target: node.id }));

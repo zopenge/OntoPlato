@@ -177,6 +177,7 @@ async function sync(target: Graph) {
   if (changedNodes.length) target.updateNodeData(changedNodes);
   if (changedEdges.length) target.updateEdgeData(changedEdges);
   await addInBatches(target, addedNodes, addedEdges);
+  if (graph !== target) return;
   const changed = goneEdges.length + goneNodes.length + changedNodes.length + changedEdges.length + addedNodes.length + addedEdges.length > 0;
   if (applySelection(target) || changed) await target.draw();
 }
@@ -370,10 +371,12 @@ async function create(width: number, height: number) {
     emit("move", id, { x, y });
   });
   await target.render();
+  if (graph !== target) return;
   // Only now: G6 transforms its viewport while it creates it, before the graph can say what its zoom is.
   target.on("aftertransform", () => reportViewport(target));
   target.on("afterdraw", () => reportViewport(target));
   await sync(target);
+  if (graph !== target) return;
   reportViewport(target);
   opened();
 }
@@ -465,6 +468,7 @@ onBeforeUnmount(() => {
   resized?.disconnect();
   graph?.destroy();
   graph = null;
+  opened(); // Release queued callers even if the initial render was interrupted.
 });
 
 /** How far a drawn node reaches from its centre: half its name's width across, its size above, and its name below. */
