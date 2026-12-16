@@ -12,6 +12,10 @@ test("native Vite proxy preserves encoded queries, authentication routes and str
   const { nativeServer } = await import("../apps/workbench/web/win10-proxy.mjs");
   const { createServer: viteServer } = await import(pathToFileURL(join(dirname(require.resolve("vite/package.json")), "dist/node/index.js")).href);
   const backend = createServer((req, res) => {
+    if (req.url.startsWith("/headers?")) {
+      res.end(JSON.stringify({ url: req.url, token: req.headers.tk, key: req.headers["x-api-key"], language: req.headers["accept-language"] }));
+      return;
+    }
     if (req.url === "/api/browser-events") {
       res.writeHead(200, { "Content-Type": "text/event-stream", "X-Connection-Id": "ready" });
       res.flushHeaders();
@@ -47,6 +51,16 @@ test("native Vite proxy preserves encoded queries, authentication routes and str
     ["/mcp?x=1", "/mcp?x=1"],
     ["/apps-sdk/current/sdk.json", "/apps-sdk/current/sdk.json"],
   ]) assert.equal(await (await fetch(base + input)).text(), expected);
+  const query = "?tk=a+b%2B%2Fc==&tk=other&apiKey=x%26y&locale=zh%2DCN";
+  const headers = async (suffix, values) => (await fetch(base + "/api/data-query/headers" + suffix, { headers: values })).json();
+  assert.deepEqual(await headers(query, { "accept-language": "" }), {
+    url: "/headers" + query, token: "a+b%2B%2Fc==", key: "x%26y", language: "zh%2DCN",
+  });
+  assert.deepEqual(await headers(query, { tk: "explicit", "x-api-key": "other", "accept-language": "en" }), {
+    url: "/headers" + query, token: "explicit", key: "other", language: "en",
+  });
+  assert.equal((await headers("?TK=first&tk=second")).token, "first");
+  assert.equal((await headers("?apiKey=%E4%B8%AD%0A")).key, "%E4%B8%AD%0A");
   const stream = await fetch(base + "/api/stream");
   const reader = stream.body.getReader();
   const first = await reader.read();

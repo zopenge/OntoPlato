@@ -1,4 +1,8 @@
-import { URL } from "node:url";
+import { validateHeaderValue } from "node:http";
+
+// nginx $arg_* selects the first raw, case-insensitive match, without form decoding.
+const promoted = [["tk", /(?:^|&)tk=([^&]*)/i], ["x-api-key", /(?:^|&)apiKey=([^&]*)/i],
+  ["accept-language", /(?:^|&)locale=([^&]*)/i]];
 
 // Development routes follow docker/gateway/nginx.conf.template at the public root.
 export function nativeServer(env) {
@@ -14,10 +18,16 @@ export function nativeServer(env) {
           if (!response.destroyed && !response.headersSent) response.flushHeaders();
         });
       });
-      instance.on("proxyReq", (request, incoming) => {
-        const url = new URL(incoming.url, "http://localhost");
-        for (const [header, parameter] of [["tk", "tk"], ["x-api-key", "apiKey"], ["accept-language", "locale"]]) {
-          if (!incoming.headers[header] && url.searchParams.has(parameter)) request.setHeader(header, url.searchParams.get(parameter));
+      instance.on("proxyReq", (request, incoming, response) => {
+        const at = incoming.url.indexOf("?");
+        const query = at < 0 ? "" : incoming.url.slice(at + 1);
+        for (const [header, pattern] of promoted) {
+          if (incoming.headers[header]) continue;
+          const value = pattern.exec(query)?.[1];
+          if (!value) continue;
+          try { validateHeaderValue(header, value); }
+          catch { response.writeHead(400).end(); request.destroy(); return; }
+          request.setHeader(header, value);
         }
         request.setHeader("X-Forwarded-Prefix", "");
       });
