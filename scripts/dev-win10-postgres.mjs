@@ -148,18 +148,17 @@ export async function managePostgres(config, action) {
       localPath(log);
       ctl("start", "-l", log, "-o", `-h ${env.POSTGRES_HOST} -p ${env.POSTGRES_PORT}`);
     }
-    verify();
+    try {
+      verify();
+      if (action === "up") provisionDatabases(env, query);
+    } catch (error) {
+      // Only a successful pg_ctl start in this invocation gives us ownership of cleanup.
+      if (!running) ctl("stop", "-m", "fast");
+      throw error;
+    }
     if (action === "down") {
       ctl("stop", "-m", "fast");
       return "stopped";
-    }
-    if (action === "up") {
-      try {
-        provisionDatabases(env, query);
-      } catch (error) {
-        if (!running) ctl("stop", "-m", "fast");
-        throw error;
-      }
     }
     return "running";
   } finally {

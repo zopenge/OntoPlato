@@ -118,6 +118,15 @@ test("Windows CLI provisions both databases, preserves a vector across restart a
   assert.match(run("status"), /running/);
   run("down");
   assert.match(run("down"), /stopped/);
+  const passwordFile = join(root, "data/win10/postgres.password");
+  writeFileSync(passwordFile, "invalid-local-password\n");
+  try {
+    assert.notEqual(cli("up").status, 0);
+    assert.match(run("status"), /stopped/);
+    assert.equal(existsSync(join(root, "data/win10/postgres/postmaster.pid")), false);
+  } finally {
+    writeFileSync(passwordFile, password + "\n");
+  }
   writeFileSync(join(root, "data/win10/postgres/postmaster.pid"), "4294967295\n");
   assert.match(run("status"), /stopped/);
   unlinkSync(join(root, "data/win10/postgres/postmaster.pid"));
