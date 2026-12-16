@@ -5,6 +5,7 @@
 //   node packages/skill-scripts/build.mjs --no-binaries   # skip heavy ontoplato-report binaries
 //   node packages/skill-scripts/build.mjs --binaries-only # build only ontoplato-report runtime binaries (for Docker stage)
 //   node packages/skill-scripts/build.mjs --check         # verify git-tracked outputs and mirrors match byte-for-byte
+//   node packages/skill-scripts/build.mjs --win10-stage   # build a disposable copy for native development
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -13,7 +14,9 @@ import { REPORT_CHART_THEME } from "./src/report/chart-theme.mjs";
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(PKG_DIR, "../..");
-const SKILLS_ROOT = path.join(REPO_ROOT, "skills");
+const SOURCE_SKILLS = path.join(REPO_ROOT, "skills");
+const STAGE_WIN10 = process.argv.includes("--win10-stage");
+const SKILLS_ROOT = STAGE_WIN10 ? path.join(REPO_ROOT, "data/win10/built-skills") : SOURCE_SKILLS;
 const CONTRACTS_DIR = path.join(REPO_ROOT, "packages/contracts");
 const MARKDOWN_DIR = path.join(REPO_ROOT, "packages/markdown");
 const LANGS = ["zh", "en"];
@@ -347,6 +350,14 @@ async function main() {
   }
 
   const esbuild = loadEsbuild();
+  if (STAGE_WIN10) {
+    // Mirror synchronization and report generation can replace or remove local edits.
+    fs.rmSync(SKILLS_ROOT, { recursive: true, force: true });
+    fs.cpSync(SOURCE_SKILLS, SKILLS_ROOT, { recursive: true, filter(file) {
+      if (fs.lstatSync(file).isSymbolicLink()) throw new Error(`Cannot stage a linked skill path: ${file}`);
+      return true;
+    } });
+  }
   if (BINARIES_ONLY) {
     await buildReportBinaries(esbuild);
     console.log("Built ontoplato-report runtime binaries (--binaries-only).");

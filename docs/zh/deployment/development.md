@@ -57,7 +57,7 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
    pnpm dev:win10 check --debug
    ```
 
-2. 需要断点时，用 `pnpm dev:win10 --debug` 启动。脚本先构建技能、SDK 和面板，再逐个等待服务就绪。首次运行还需下载 Maven 依赖。看到 `[win10] ready` 后打开终端显示的地址（默认 `http://127.0.0.1:25173`）。浏览器通过同一入口访问认证、查询、Workbench API、MCP、SDK 和事件流。修改前端样式即可验证 Vite 热更新。
+2. 需要断点时，用 `pnpm dev:win10 --debug` 启动。脚本先构建技能、SDK 和面板，再逐个等待服务就绪。每次启动都会从 `skills/` 重新生成 `data/win10/built-skills/`，请在源目录修改技能，重启开发栈后生效。首次运行还需下载 Maven 依赖。看到 `[win10] ready` 后打开终端显示的地址（默认 `http://127.0.0.1:25173`）。浏览器通过同一入口访问认证、查询、Workbench API、MCP、SDK 和事件流。修改前端样式即可验证 Vite 热更新。
 3. 空库首次启动后，从 `data/win10/.secrets/auth.env` 读取 `ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD`，用 `superAdmin` 登录。在 **超管控制台 → 新建域** 设置域管理员账号和密码。切换到域管理员后，在 **对象浏览器** 中选择对象类型并查询数据。再次启动时使用已有账号和密码。
 4. 将 IDE 的远程 JVM 调试器连接到 `127.0.0.1:25005`（`JAVA_DEBUG_PORT`），在 `HealthController` 设置断点并请求 `http://127.0.0.1:28087/health`。修改方法体后重新编译并用 HotSwap 加载；结构性变更需重启开发进程。用 Node Inspector 分别连接 `WORKBENCH_DEBUG_PORT`（`29229`）和 `AGENT_DEBUG_PORT`（`29230`），访问 `http://127.0.0.1:23000/api/health` 和 `http://127.0.0.1:23001/health`。Node 源码保存后进程自动重载，调试器可能需要重新连接。以上端口均为模板默认值。
 5. 在另一终端运行 `pnpm dev:win10 status`，确认 PostgreSQL 为 `running`、四个服务均为 `ready`。`pnpm dev:win10 logs` 显示 `data/win10/logs/` 下各服务最近的日志。端口冲突时，修改报错指出的 `.env.win10` 配置项，避免停止其他实例。启动失败时先检查相应日志和 `pnpm dev:win10 status`。
@@ -65,7 +65,7 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 
 ## Windows 10 的 PI、Codex 和脚本
 
-Windows 原生开发环境中的 PI 和 Codex 共用域模型配置。仅登录和查询数据时可以留空。
+Windows 原生开发环境中的 PI 和 Codex 共用域模型配置，均使用 Git Bash 执行命令。仅登录和查询数据时可以留空模型配置。
 
 1. 在 `.env.win10` 中填写兼容 OpenAI 的 `LLM_BASE_URL`（含 `/v1`）、`LLM_API_KEY` 和 `LLM_MODEL`，再启动 `pnpm dev:win10`。选择支持流式响应和工具调用的模型。三个值齐全时，Runtime 会为没有连接和模型的域初始化默认模型。已有配置请在 **系统设置 → 模型 → 服务商和模型** 中修改；移除环境变量不会删除已保存的连接。
 2. 分别使用 PI 和 Codex 智能体创建会话。上传 `sample.txt`，要求智能体用 Git Bash 运行 `cat inputs/sample.txt | tr a-z A-Z > outputs/result.txt` 并返回文件。下载结果核对内容，重新打开会话追问，再发起一个长任务验证取消。若运行失败，检查 `agent-runtime.log` 和域模型连接。

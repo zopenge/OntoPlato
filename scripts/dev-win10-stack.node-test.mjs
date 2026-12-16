@@ -83,6 +83,36 @@ test("Windows build preparation uses the selected Node and pnpm even outside PAT
   assert.match(readFileSync(join(root, "invocation.txt"), "utf8"), /list.*--json/);
 });
 
+test("Windows startup builds localized skills without replacing or deleting checkout edits", { skip: process.platform !== "win32" }, async t => {
+  const { buildWorkbenchSkills } = await import("./dev-command.mjs");
+  const { serviceEnvironment } = await import("./dev-win10-stack.mjs");
+  const root = mkdtempSync(join(tmpdir(), "win10 skills-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const builder = "packages/skill-scripts/build.mjs";
+  mkdirSync(join(root, "packages/skill-scripts"), { recursive: true });
+  copyFileSync(join(import.meta.dirname, "..", builder), join(root, builder));
+  for (const dir of ["contracts", "markdown", "skill-scripts/src", "skill-scripts/node_modules"]) {
+    symlinkSync(join(import.meta.dirname, "../packages", dir), join(root, "packages", dir), "junction");
+  }
+  const config = loadWin10Config(root, {});
+  mkdirSync(config.dirs.data, { recursive: true });
+  writeFileSync(join(config.dirs.data, "postgres.password"), "fixture\n");
+  const source = join(root, "skills/zh/sample"), mirror = join(root, "skills/en/sample");
+  for (const dir of [source, mirror]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(source, "ontoplato.json"), "{}");
+  writeFileSync(join(mirror, "ontoplato.json"), "local draft");
+  writeFileSync(join(mirror, "application.yml"), "keep");
+  writeFileSync(join(mirror, "SKILL.md"), "local skill");
+  buildWorkbenchSkills(root, { win10: true });
+  assert.equal(readFileSync(join(mirror, "ontoplato.json"), "utf8"), "local draft");
+  assert.equal(readFileSync(join(mirror, "application.yml"), "utf8"), "keep");
+  const staged = serviceEnvironment(config).ONTOMATO_SKILLS_DIR;
+  assert.equal(readFileSync(join(staged, "en/sample/SKILL.md"), "utf8"), "local skill");
+  assert.equal(readFileSync(join(staged, "en/sample/ontoplato.json"), "utf8"), "{}");
+  assert.equal(existsSync(join(staged, "en/sample/application.yml")), false);
+  assert.ok(existsSync(join(staged, "zh/ontoplato-report/scripts/render.cjs")));
+});
+
 test("the runtime preload cannot import a database or model from the app's .env", { skip: process.platform !== "win32" }, async t => {
   const { serviceEnvironment, services } = await import("./dev-win10-stack.mjs");
   const root = mkdtempSync(join(tmpdir(), "native-env-"));

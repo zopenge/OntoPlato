@@ -15,9 +15,9 @@ const SKILL_BUILDERS = [
 ];
 
 /** Build generated workbench skill bundles before local dev server startup. */
-export function buildWorkbenchSkills(root = ROOT, { node = process.execPath } = {}) {
+export function buildWorkbenchSkills(root = ROOT, { node = process.execPath, win10 = false } = {}) {
   for (const script of SKILL_BUILDERS) {
-    execFileSync(node, [join(root, script)], { cwd: root, stdio: "inherit" });
+    execFileSync(node, [join(root, script), ...(win10 ? ["--win10-stage"] : [])], { cwd: root, stdio: "inherit" });
   }
 }
 

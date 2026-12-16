@@ -26,7 +26,7 @@ export function serviceEnvironment(config) {
     POSTGRES_PASSWORD: readFileSync(join(dirs.data, "postgres.password"), "utf8").trim(),
     AGENT_RUNTIME_PYTHON: tools.python, CODEX_EXE: tools.codex, GIT_BASH: tools.bash,
     PYTHONUTF8: "1", LITELLM_LOCAL_MODEL_COST_MAP: "True",
-    ONTOMATO_SKILLS_DIR: join(config.root, "skills"),
+    ONTOMATO_SKILLS_DIR: join(dirs.data, "built-skills"),
   });
 }
 
@@ -167,7 +167,7 @@ export async function runStack(config, command, debug) {
     signal.throwIfAborted();
     state = "building skills, SDK and panels";
     console.log(`[win10] ${state}`);
-    buildWorkbenchSkills(config.root, config.tools);
+    buildWorkbenchSkills(config.root, { ...config.tools, win10: true });
     buildWorkbenchPanels(config.root, config.tools);
     signal.throwIfAborted();
     await managePostgres(config, "up", { onStarted: release => shutdown.push(release) });
