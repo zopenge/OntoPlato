@@ -131,6 +131,25 @@ test("concurrently, tsx and the two vite entries bind their absolute paths only"
   assert.equal(role(`"${NODE}" "${CTX.root}\\node_modules\\vitest\\vitest.mjs" run`), undefined);
 });
 
+test("conventional shutdown excludes native Job trees in the same checkout, but not reused parent PIDs", () => {
+  const java = `node "${CTX.javaEntry}"`;
+  const maven = `java -Dmaven.multiModuleProjectDirectory="${CTX.root}" org.codehaus.plexus.classworlds.launcher.Launcher spring-boot:run`;
+  const vite = `node "${CTX.root}/node_modules/vite/bin/vite.js" --config "${CTX.root}/apps/workbench/web/vite.config.ts"`;
+  const worker = `node --require "${CTX.root}/node_modules/tsx/dist/preflight.cjs" "${CTX.root}/apps/workbench/src/index.ts"`;
+  const rows = [
+    row(java, NODE, { pid: 10, ppid: 1 }), row(maven, JAVA, { pid: 11, ppid: 10 }),
+    row(vite, NODE, { pid: 12, ppid: 1 }), row(worker, NODE, { pid: 13, ppid: 1 }),
+    row(maven, JAVA, { pid: 22, ppid: 25 }), row("cmd /c mvnw.cmd", "cmd.exe", { pid: 25, ppid: 21 }),
+    row(java, NODE, { pid: 21, ppid: 20 }), row(vite, NODE, { pid: 23, ppid: 20 }),
+    row(worker, NODE, { pid: 24, ppid: 20 }),
+    row(`python "${CTX.root}/scripts/dev-win10-job.py" node`, "python.exe", { pid: 20, ppid: 1 }),
+    row(vite, NODE, { pid: 30, ppid: 20, created: "132000000000000000" }),
+  ];
+  const { group, unattributable } = identifyWindows(rows, CTX, 99);
+  assert.deepEqual(group.map(entry => entry.pid).sort(), [10, 11, 12, 13, 30]);
+  assert.deepEqual(unattributable, []);
+});
+
 test("identifyWindows never claims the inspecting process itself", () => {
   const rows = [row(`"${NODE}" "${CTX.root}\\scripts\\dev-stack.mjs" . up`, NODE, { pid: 99, ppid: 1 })];
   assert.deepEqual(identifyWindows(rows, CTX, 99).group, []);

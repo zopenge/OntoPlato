@@ -120,6 +120,7 @@ export function classifyWindows(row, ctx) {
   const argv = parseWindowsCommandLine(row.command ?? "");
   if (argv.length === 0) return undefined;
   const exe = windowsBaseName(row.exe ?? argv[0]);
+  if (windowsPathEquals(argv[1], join(ctx.root, "scripts/dev-win10-job.py"))) return "native-job";
   const runtimeMarker = argv.indexOf("--dev-root");
   if (exe === "node.exe" && runtimeMarker > 1 &&
       windowsPathEquals(argv[runtimeMarker + 1], ctx.root) &&
@@ -157,6 +158,7 @@ export function classifyWindows(row, ctx) {
 export function identifyWindows(rows, ctx, self = process.pid) {
   const byPid = new Map(rows.map((row) => [row.pid, row]));
   const classified = new Map();
+  const native = new Set();
   const unattributable = [];
   const reported = new Set();
   const report = (row, role) => {
@@ -167,16 +169,30 @@ export function identifyWindows(rows, ctx, self = process.pid) {
   for (const row of rows) {
     if (row.pid === self) continue;
     const role = classifyWindows(row, ctx);
+    if (role === "native-job") { native.add(row.pid); continue; }
     if (role === undefined || role === "self") continue;
     if (row.created == null || row.command == null) report(row, role);
     else classified.set(row.pid, { pid: row.pid, ppid: row.ppid, lstart: String(row.created), command: row.command, role });
+  }
+  // Native jobs reuse the Java helper, Maven, tsx and Vite entrypoints. Exclude their
+  // whole live tree before selecting conventional roots, even across cmd and venv shims.
+  for (const pid of classified.keys()) {
+    let child = byPid.get(pid);
+    const seen = new Set();
+    while (!seen.has(child.pid)) {
+      seen.add(child.pid);
+      const parent = byPid.get(child.ppid);
+      if (parent?.created == null || BigInt(parent.created) > BigInt(child.created)) break;
+      if (native.has(parent.pid)) { classified.delete(pid); break; }
+      child = parent;
+    }
   }
   const members = new Set([...classified.values()].filter((entry) => entry.role === "frontend-root").map((entry) => entry.pid));
   let grew = true;
   while (grew) {
     grew = false;
     for (const row of rows) {
-      if (members.has(row.pid) || !members.has(row.ppid)) continue;
+      if (native.has(row.pid) || members.has(row.pid) || !members.has(row.ppid)) continue;
       if (row.created == null || row.command == null) { report(row, "frontend-child"); continue; }
       const parent = byPid.get(row.ppid);
       if (!parent || parent.created == null || BigInt(row.created) < BigInt(parent.created)) continue;
