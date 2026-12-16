@@ -44,9 +44,12 @@ function isCandidate(path) {
   return ROOT_METADATA.includes(path) || path.endsWith("/package.json");
 }
 
+// Git expands Windows 8.3 aliases such as the one in %TEMP% when reporting its root.
+const canonicalPath = process.platform === "win32" ? realpathSync.native : realpathSync;
+
 // Read through the real path so a metadata symlink cannot leave the source root.
 function readInside(root, path) {
-  const real = realpathSync(join(root, path));
+  const real = canonicalPath(join(root, path));
   const outside = relative(root, real);
   if (outside.startsWith("..") || isAbsolute(outside))
     throw new Error(`metadata path escapes its source root: ${path}`);
@@ -80,8 +83,8 @@ function sourceMetadata(root) {
 }
 
 function resolveSourceRoot(root) {
-  const real = realpathSync(root);
-  const top = realpathSync(git(real, ["rev-parse", "--show-toplevel"]).trim());
+  const real = canonicalPath(root);
+  const top = canonicalPath(git(real, ["rev-parse", "--show-toplevel"]).trim());
   const rel = relative(top, real);
   if (rel.startsWith("..") || isAbsolute(rel))
     throw new Error(`source root must be inside a Git work tree: ${root}`);
