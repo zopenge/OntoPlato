@@ -69,7 +69,7 @@ await writeFile(configPath,
   `model = ${string(model.model)}\nmodel_catalog_json = ${string(catalog)}\n` + fixed + `
 [model_providers.ontomato]
 name = "Ontomato"
-base_url = ${string(model.baseUrl)}
+${nativeWindows && nativeTools ? 'http_headers = { "X-Ontoplato-Codex-Shell" = "bash" }\n' : ""}base_url = ${string(model.baseUrl)}
 wire_api = "responses"
 env_key = "CODEX_GATEWAY_TOKEN"
 requires_openai_auth = false

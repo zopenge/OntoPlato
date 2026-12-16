@@ -10,6 +10,8 @@ import { expect, it, vi } from "vitest";
 import { codeLimitsSchema } from "@ontomato/contracts/agent-runtime-code";
 import { installedHarnesses } from "../adapters/installed";
 import { ModelGatewayClient } from "../gateway-client";
+import { ModelGatewayProcess } from "../gateway-process";
+import { RuntimeModelSettings } from "../model-settings";
 import { AgentRuntime } from "../runtime";
 import { sessionSandboxDirectory } from "../sandbox";
 import { RuntimeStore } from "../store";
@@ -17,7 +19,7 @@ import { createWindowsSessionFactory } from "../windows-session";
 
 function responses(res: ServerResponse, call: boolean, id: number, command: string) {
   const item = call ? { type: "function_call", id: `fc_${id}`, call_id: `call_${id}`, name: "exec_command",
-    arguments: JSON.stringify({ cmd: command, shell: process.env.GIT_BASH, login: false }), status: "completed" }
+    arguments: JSON.stringify({ cmd: command }), status: "completed" }
     : { type: "message", id: `msg_${id}`, role: "assistant", status: "completed", phase: "final_answer",
       content: [{ type: "output_text", text: "Completed", annotations: [] }] };
   const response = { id: `resp_${id}`, object: "response", created_at: 1, model: "fixture", status: "in_progress", output: [] };
@@ -47,9 +49,7 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
   let count = 0, waiting = false, command = "", prompt = "";
   let modelStarted!: () => void;
   const pending = new Promise<void>(resolve => { modelStarted = resolve; });
-  const gateway = createServer(async (req, res) => {
-    if (req.url === "/leases") { res.end(JSON.stringify({ id: "fixture", token: "fixture" })); return; }
-    if (req.url === "/leases/fixture") { res.writeHead(204).end(); return; }
+  const upstream = createServer(async (req, res) => {
     if (req.url !== (kind === "codex" ? "/v1/responses" : "/v1/chat/completions")) { res.writeHead(404).end(); return; }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -67,18 +67,24 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
       frame({}, call ? "tool_calls" : "stop"); res.end("data: [DONE]\n\n");
     }
   });
-  gateway.listen(0, "127.0.0.1"); await once(gateway, "listening");
-  const base = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+  upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
+  const base = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  vi.stubEnv("ONTOPLATO_WIN10_DEV", "1");
+  const gateway = await ModelGatewayProcess.start(process.env.AGENT_RUNTIME_PYTHON!);
   const host = { id: "fixture", token: "fixture", providers: ["fixture"], publishProviders: ["fixture"] };
   const scope = { hostId: host.id, domainId: "fixture" }, sessionId = randomUUID();
   const runtime = new AgentRuntime({
     store: new RuntimeStore(database, schema), root, hosts: [host], engineRegistry: installedHarnesses,
-    modelRuntimeToken: "fixture", gateway: new ModelGatewayClient(base, base),
-    modelSeed: { baseUrl: base + "/v1", modelName: "fixture", apiKey: "fixture" },
+    modelRuntimeToken: "fixture", gateway: new ModelGatewayClient(gateway.addresses.controlUrl, gateway.addresses.dataUrl),
     worker: { development: true, python: "python3" }, openEngineSandbox: createWindowsSessionFactory(root),
   });
   try {
     await runtime.initialize();
+    await new RuntimeModelSettings(runtime.store, "fixture").save(scope.domainId, {
+      connections: { local: { provider: "openai", apiBase: base + "/v1", apiKey: "fixture" } },
+      models: { fixture: { type: "chat", connection: "local", model: "gpt-5.5", maxRetries: 0 } },
+      defaultModel: "fixture", embeddingModel: null,
+    });
     await runtime.store.createSession(scope, sessionId);
     const input = await runtime.writeInput(scope, sessionId, "输入 数据.txt", Buffer.from("hello 你好\n"));
     const skill = { namespace: { kind: "provider", provider: "fixture" }, name: "portable" } as const;
@@ -86,7 +92,7 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
       { path: "SKILL.md", content: '---\nname: portable\ndescription: Run fixture\n---\nRun bash "<this-skill>/fixture.sh".\n' },
       { path: "fixture.sh", content: script },
       { path: "node.mjs", content: 'import fs from "node:fs"; fs.writeFileSync("outputs/node.txt",process.env.ONTOMATO_RUN_ID);' },
-      { path: "check.py", content: 'from fixture_lib import value\nfrom pathlib import Path\nPath("outputs/python.txt").write_text(value,encoding="utf-8")' },
+      { path: "check.py", content: 'import sys, os\nfrom fixture_lib import value\nfrom pathlib import Path\nPath("outputs/python.txt").write_text("|".join([value, sys.executable, os.environ["ONTOMATO_RUN_ID"]]),encoding="utf-8")' },
     ] });
     const library = { ...skill, name: "portable-library" };
     const { digest: libraryDigest } = await runtime.registry.register(host, undefined, { skill: library, files: [
@@ -96,7 +102,7 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
     const { directory } = await runtime.registry.resolve(host, scope.domainId, { skill, digest });
     const mounted = kind === "pi" ? directory : path.join(sessionSandboxDirectory(root, scope, sessionId), "native/home/.agents/skills/portable");
     const scriptPath = `${mounted.replaceAll("\\", "/")}/fixture.sh`;
-    command = `bash "${scriptPath}"`;
+    command = `test -n "$BASH_VERSION" && bash "${scriptPath}"`;
     const start = (id: string) => runtime.start(host, scope, sessionId, id, id, {
       input: { role: "user", content: "Run fixture.sh", attachments: [input], timestamp: Date.now() }, language: "en",
       definition: { engine: kind, modelId: null, skills: [{ skill, digest, preload: true }, { skill: library, digest: libraryDigest }], externalMcp: [],
@@ -112,8 +118,11 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
       const files = Object.fromEntries(await Promise.all(snapshot.artifacts.map(async file =>
         [file.path, (await runtime.files.read(file)).toString()])));
       expect(files["outputs/node.txt"]).toBe(id);
+      const [value, interpreter, runId] = files["outputs/python.txt"].split("|");
+      expect([value, runId]).toEqual(["你好", id]);
+      expect(path.normalize(interpreter).toLowerCase()).toBe(path.normalize(process.env.AGENT_RUNTIME_PYTHON!).toLowerCase());
       if (id === runs[0]) {
-        expect(files).toMatchObject({ "outputs/bash.txt": "HELLO 你好\n", "outputs/python.txt": "你好" });
+        expect(files["outputs/bash.txt"]).toBe("HELLO 你好\n");
         expect(prompt.includes(scriptPath), "The model needs a Bash-compatible path to the mounted script").toBe(true);
       }
     }
@@ -136,7 +145,9 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
     expect((await runtime.cancel(scope, id)).run.stopReason).toBe("aborted");
   } finally {
     await runtime.close();
-    gateway.closeAllConnections(); await new Promise<void>(resolve => gateway.close(() => resolve()));
+    upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
+    await gateway.stop();
+    vi.unstubAllEnvs();
     await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await admin.end();
     await rm(root, { recursive: true, force: true });

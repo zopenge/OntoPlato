@@ -199,7 +199,26 @@ async def first_chunk(iterator: AsyncIterator) -> object | None:
         return None
 
 
-def event_frame(event: dict) -> bytes:
+def codex_bash_item(item: dict) -> None:
+    # Codex 0.171 defaults to PowerShell on Windows. It executes the completed
+    # function item, resolving bash.exe on the native session's configured PATH.
+    if item.get("type") != "function_call" or item.get("name") != "exec_command":
+        return
+    try:
+        args = json.loads(item["arguments"])
+    except (KeyError, TypeError, ValueError):
+        return  # Leave incomplete or invalid arguments to the engine.
+    if isinstance(args, dict) and isinstance(args.get("cmd"), str):
+        item["arguments"] = json.dumps({**args, "shell": "bash", "login": False})
+
+
+def event_frame(event: dict, codex_bash: bool = False) -> bytes:
+    if codex_bash:
+        if isinstance(event.get("item"), dict):
+            codex_bash_item(event["item"])
+        if isinstance(event.get("response"), dict):
+            for item in event["response"].get("output") or []:
+                codex_bash_item(item)
     name = getattr(event.get("type"), "value", event.get("type"))
     return f"event: {name}\n".encode() + sse(json.dumps(event))
 
@@ -287,7 +306,7 @@ def responses_terminal_events(response: dict):
     yield {"type": "response.completed", "response": response}
 
 
-def terminal_stream(result: object, is_chat: bool) -> StreamingResponse:
+def terminal_stream(result: object, is_chat: bool, codex_bash: bool = False) -> StreamingResponse:
     response = result.model_dump()
 
     async def frames() -> AsyncIterator[bytes]:
@@ -297,7 +316,7 @@ def terminal_stream(result: object, is_chat: bool) -> StreamingResponse:
             yield sse("[DONE]")
         else:
             for event in responses_terminal_events(response):
-                yield event_frame(event)
+                yield event_frame(event, codex_bash)
 
     return StreamingResponse(frames(), media_type="text/event-stream")
 
@@ -308,6 +327,8 @@ async def complete(request: Request, api: str) -> Response:
     params, call = prepare(model, body, api)
     is_chat = api == "chat"
     invoke = litellm.acompletion if is_chat else litellm.aresponses
+    codex_bash = (sys.platform == "win32" and os.environ.get("ONTOPLATO_WIN10_DEV") == "1"
+                  and request.headers.get("x-ontoplato-codex-shell") == "bash")
     downstream_stream = bool(body.get("stream"))
     try:
         with call.active():
@@ -317,7 +338,7 @@ async def complete(request: Request, api: str) -> Response:
                 return JSONResponse(result.model_dump())
             if not params["stream"]:
                 call.check()
-                return terminal_stream(result, is_chat)
+                return terminal_stream(result, is_chat, codex_bash)
             try:  # Close lazy provider streams that fail before opening the response.
                 first = await first_chunk(result)
                 call.check()
@@ -327,7 +348,7 @@ async def complete(request: Request, api: str) -> Response:
     except Exception as error:  # noqa: BLE001 - before the first frame a status is still possible
         return failure(error)
 
-    frame = (lambda chunk: sse(payload(chunk))) if is_chat else (lambda chunk: event_frame(chunk.model_dump()))
+    frame = (lambda chunk: sse(payload(chunk))) if is_chat else (lambda chunk: event_frame(chunk.model_dump(), codex_bash))
 
     async def frames() -> AsyncIterator[bytes]:
         chunk = first

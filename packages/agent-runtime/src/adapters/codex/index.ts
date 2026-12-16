@@ -227,7 +227,7 @@ export function createCodexPlugin(program = binary, entrypoint = launcher): Harn
         });
         transport.send({ method: "initialized" });
         const nativeInstructions = engineTools && platform === "win32" && nativeEnvironment.ONTOPLATO_WIN10_DEV === "1"
-          ? `\nThis development session runs on Windows. Execute portable commands with exec_command using shell ${JSON.stringify(nativeEnvironment.GIT_BASH)} and login=false. Use forward slashes in Bash paths. The python3 command uses the configured Python interpreter.`
+          ? "\nThis Windows development session runs exec_command in Git Bash. Supply a Bash command with forward slashes in paths. The python3 command uses the configured Python interpreter."
           : "";
         const thread = { cwd: directories.workspace, model: access.model, developerInstructions: prompt.system + nativeInstructions };
         const response = engineRef === null
