@@ -20,6 +20,7 @@ export function loadWin10Config(root, inherited = process.env) {
   const settings = { ...defaults, ...upperKeys(local), ...upperKeys(inherited) };
   const ports = {};
   for (const key of Object.keys(defaults)) {
+    if (key !== "PORT" && !key.endsWith("_PORT")) continue;
     const value = settings[key];
     const port = Number(value);
     if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
@@ -27,6 +28,15 @@ export function loadWin10Config(root, inherited = process.env) {
     }
     ports[key] = port;
   }
+
+  for (const key of ["POSTGRES_USER", "POSTGRES_DB", "DATA_ENGINE_DB"]) {
+    const value = settings[key];
+    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(value) ||
+        (key === "POSTGRES_USER" ? value.startsWith("pg_") : ["postgres", "template0", "template1"].includes(value))) {
+      throw new Error(`${key} must be a non-reserved lowercase PostgreSQL identifier (1-63 characters)`);
+    }
+  }
+  if (settings.POSTGRES_DB === settings.DATA_ENGINE_DB) throw new Error("DATA_ENGINE_DB must differ from POSTGRES_DB");
 
   const data = join(root, "data", "win10");
   const dirs = {
@@ -37,6 +47,8 @@ export function loadWin10Config(root, inherited = process.env) {
   const env = {
     ...Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, String(port)])),
     POSTGRES_HOST: host, SERVER_ADDRESS: host, AGENT_RUNTIME_HOST: host,
+    POSTGRES_USER: settings.POSTGRES_USER, POSTGRES_DB: settings.POSTGRES_DB,
+    DATA_ENGINE_DB: settings.DATA_ENGINE_DB, AGENT_RUNTIME_DATABASE: settings.POSTGRES_DB,
     AGENT_RUNTIME_CALLBACK_URL: url(ports.PORT), WORKBENCH_INTERNAL_URL: url(ports.PORT),
     AGENT_RUNTIME_URL: url(ports.AGENT_RUNTIME_PORT), DATA_QUERY_BASE_URL: url(ports.SERVER_PORT),
     ONTOMATO_QUERY_CALLBACK_URL: url(ports.SERVER_PORT),
@@ -74,12 +86,18 @@ export async function checkWin10Ports(ports, debug = false) {
 }
 
 async function main(args) {
+  const config = loadWin10Config(resolve(import.meta.dirname, ".."));
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Run this command on Windows x64");
+  if (args[0] === "db" && args.length === 2) {
+    const { managePostgres } = await import("./dev-win10-postgres.mjs");
+    const state = await managePostgres(config, args[1]);
+    console.log(`PostgreSQL ${state} (${host}:${config.ports.POSTGRES_PORT})`);
+    return;
+  }
   if (args[0] === "check") args.shift();
   if (args.length && (args.length !== 1 || args[0] !== "--debug")) {
-    throw new Error("Usage: pnpm dev:win10 check [--debug]");
+    throw new Error("Usage: pnpm dev:win10 check [--debug] | db up|status|down");
   }
-  const config = loadWin10Config(resolve(import.meta.dirname, ".."));
-  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Run this check on Windows x64");
   const { found, errors } = checkWin10Tools(config);
   for (const result of found) console.log(`[ok] ${result}`);
   try {

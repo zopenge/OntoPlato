@@ -53,12 +53,25 @@ function run(file, args) {
   return text;
 }
 
+function fromPath(...names) {
+  const path = (process.env.PATH || "").split(delimiter).filter(Boolean);
+  return path.flatMap(dir =>
+    names.map(name => join(dir.replace(/^"|"$/g, ""), name))).find(isFile);
+}
+
+export function postgresTools(pgBin, { provision = true } = {}) {
+  const postgres = pgBin ? undefined : fromPath("postgres.exe");
+  const bin = pgBin || (postgres ? dirname(postgres) : join(process.env.ProgramFiles || "C:/Program Files", "PostgreSQL/17/bin"));
+  const server = requireFile(join(bin, "postgres.exe"));
+  const version = validateVersion("postgres", run(server, ["--version"]));
+  const required = provision ? ["pg_ctl", "psql", "initdb", "createdb", "pg_isready"] : ["pg_ctl", "psql"];
+  for (const name of required) requireFile(join(bin, `${name}.exe`));
+  return { bin, version, vector: provision ? checkPgvector(bin) : undefined };
+}
+
 export function checkWin10Tools({ root, tools }) {
   const found = [], errors = [];
-  const path = (process.env.PATH || "").split(delimiter).filter(Boolean);
   const programFiles = process.env.ProgramFiles || "C:/Program Files";
-  const fromPath = (...names) => path.flatMap(dir =>
-    names.map(name => join(dir.replace(/^"|"$/g, ""), name))).find(isFile);
   function check(label, repair, probe) {
     try {
       found.push(`${label}: ${probe()}`);
@@ -88,11 +101,8 @@ export function checkWin10Tools({ root, tools }) {
     return version("javac", join(bin, "javac.exe"), ["-version"]);
   });
   check("PostgreSQL 17 + pgvector", "Set PG_BIN to the PostgreSQL 17 bin directory and install pgvector", () => {
-    const postgres = fromPath("postgres.exe");
-    const bin = tools.pgBin || (postgres ? dirname(postgres) : join(programFiles, "PostgreSQL/17/bin"));
-    const server = version("postgres", join(bin, "postgres.exe"));
-    for (const tool of ["pg_ctl", "initdb", "psql", "createdb", "pg_isready"]) requireFile(join(bin, `${tool}.exe`));
-    return `${server}, pgvector ${checkPgvector(bin)}`;
+    const { bin, version, vector } = postgresTools(tools.pgBin);
+    return `${version} (${bin}), pgvector ${vector}`;
   });
   check("Python gateway", "Set AGENT_RUNTIME_PYTHON to Python 3.10 with litellm, uvicorn, starlette and httpx", () => {
     const venv = join(root, "data/gateway-venv/Scripts/python.exe");

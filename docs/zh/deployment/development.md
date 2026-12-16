@@ -43,6 +43,14 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 2. 如需指定工具位置或端口，复制 `.env.win10.example` 为 `.env.win10`，按模板填写。相对路径从仓库根目录解析。进程环境变量优先于 `.env.win10`，预检不读取 `.env`。可用 `WIN10_JAVA_HOME` 覆盖 `JAVA_HOME`，用 `PG_BIN` 指定 PostgreSQL 的 `bin` 目录。Python 优先使用 `AGENT_RUNTIME_PYTHON`，其次是 `data/gateway-venv/Scripts/python.exe`，最后查找 `PATH`。预检从 `PATH` 查找 `codex.exe`、`codex.cmd` 或 `codex.bat`；如需指定 npm 安装的入口，可将 `CODEX_EXE` 设为 `codex.cmd` 的路径。
 3. 运行 `pnpm dev:win10 check --debug` 可追加检查三个调试端口。成功时退出码为 `0`。如遇 `[error]`，按提示补齐依赖、修正路径或更改被占用的端口后重试。删除 `.env.win10` 可撤销文件覆盖。
 
+## Windows 10 本地 PostgreSQL
+
+在 Windows 10 x64 的仓库根目录使用 `pnpm dev:win10 db` 管理当前工作区的 PostgreSQL 17。先安装 pgvector，按需在 `.env.win10` 里设置 `PG_BIN` 和 `POSTGRES_PORT`（默认 `25432`）。实例只监听 `127.0.0.1`。
+
+1. 首次运行 `pnpm dev:win10 db up` 时，脚本初始化 `data/win10/postgres`，将随机密码保存在本地 `data/win10/postgres.password`，并在工作台库 `POSTGRES_DB`（默认 `ontoplato`）和数据引擎库 `DATA_ENGINE_DB`（默认 `ontoplato_engine`）中启用并验证 `vector`。两个库名必须不同。请在初始化前选定 `POSTGRES_USER`（默认 `ontoplato`），并保留密码文件。
+2. 用 `pnpm dev:win10 db status` 确认状态为 `running`。重复执行 `db up` 会复用当前实例。启动失败时查看 `data/win10/postgres.log`。数据库运行时，`pnpm dev:win10 check` 会报告数据库端口已占用。
+3. 用 `pnpm dev:win10 db down` 停止实例并保留数据。更改端口前，先用原配置停库。脚本拒绝接管其他工作区的实例、未标记的数据目录和目录联接。
+
 ## 本地开发（Java 数据引擎）
 
 实例图谱浏览按需查询数据源，启动时不扫描业务表也不在内存中构建实例图谱。概览会统计每个 `inStarChart` 对象类型的实例数，再按最大余数法按比例最多读取 500 条记录（并列按类名排序）；总数不超过 500 时全部返回，极小类可能没有概览节点但仍可搜索。概览最多读取采样记录间的 2,000 条关系；搜索最多返回 50 条匹配，邻域展开每页返回 100 条关系。查询为只读，单语句超时 10 秒，共享 4 并发上限。刷新概览会重新计数并把统计结果缓存 60 秒；浏览期间不计算全量连接数和连通性统计。
