@@ -128,7 +128,7 @@ it("makes staged content readable by sandbox workers under a restrictive umask",
       console.log(JSON.stringify(await stageSessionFile(process.argv[1], Buffer.from("data"))));
     `, root]);
     const { path: relative } = stagedSessionFileSchema.parse(JSON.parse(stdout));
-    expect((await stat(path.join(root, sessionFileDirectory))).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect((await stat(path.join(root, sessionFileDirectory))).mode & 0o777).toBe(0o755);
     expect((await stat(path.join(root, relative))).mode & 0o777).toBe(0o444);
   } finally {
     await rm(root, { recursive: true, force: true });

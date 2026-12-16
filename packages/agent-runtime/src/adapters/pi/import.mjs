@@ -1,5 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { Socket } from "node:net";
+import { Socket, createConnection } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +13,10 @@ export const {
   createReadToolDefinition, createWriteToolDefinition,
 } = await import(sdk.href);
 
-export const bridge = new Socket({ fd: 3, readable: true, writable: true });
+export const bridge = process.platform === "win32" && process.env.ONTOMATO_WIN10_DEV === "1"
+  ? createConnection(process.env.ONTOMATO_ENGINE_PIPE)
+  : new Socket({ fd: 3, readable: true, writable: true });
+if (bridge.connecting) await once(bridge, "connect");
 const pending = new Map();
 let nextId = 0;
 let receiveInit;

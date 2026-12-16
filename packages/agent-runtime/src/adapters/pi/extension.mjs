@@ -11,6 +11,7 @@ const text = value => ({ type: "text", text: value });
 
 export default function (pi) {
   const { model, directories, definition } = config;
+  const nativeWindows = process.platform === "win32" && process.env.ONTOMATO_WIN10_DEV === "1";
   pi.registerProvider("ontomato", {
     baseUrl: model.baseUrl,
     api: "openai-completions",
@@ -59,7 +60,10 @@ export default function (pi) {
             assistantMessageEvent: { type, contentIndex, delta, reason, content, toolCall, id: callStart?.id, toolName: callStart?.name },
           });
         } else {
-          await call("event", { type: eventType, nativeId: assistantId, message });
+          // PI can mutate the start frame with in-progress tool arguments before the pipe sends it.
+          // Content arrives in ordered deltas and the final message carries the settled snapshot.
+          const snapshot = nativeWindows && eventType === "message_start" ? { ...message, content: [] } : message;
+          await call("event", { type: eventType, nativeId: assistantId, message: snapshot });
         }
       } else if (message.role === "toolResult") {
         const record = calls.get(message.toolCallId);
@@ -90,6 +94,7 @@ export default function (pi) {
       createReadToolDefinition(cwd),
       createBashToolDefinition(cwd, {
         exposeSessionEnvironment: false,
+        ...(nativeWindows ? { shellPath: process.env.GIT_BASH } : {}),
         spawnHook(context) {
           const env = { ...context.env };
           delete env.ONTOMATO_RUN_ID;

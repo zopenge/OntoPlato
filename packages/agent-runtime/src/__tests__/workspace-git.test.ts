@@ -53,7 +53,8 @@ it("lists only source paths that the workspace content endpoint accepts", async 
 
 it("counts files outside the list's path contract toward the commit size limit", async () => {
   const git = await repository();
-  await writeFile(path.join(git.tree, "oversized\\source"), Buffer.alloc(WORKSPACE_FILE_BYTES + 1));
+  await mkdir(path.join(git.tree, ".git"));
+  await writeFile(path.join(git.tree, ".git", "oversized"), Buffer.alloc(WORKSPACE_FILE_BYTES + 1));
 
   expect(await git.files()).toEqual([]);
   await expect(git.commit("Oversized change")).rejects.toMatchObject({

@@ -19,6 +19,7 @@ import { ModelGatewayClient } from "../gateway-client";
 import { AgentRuntime } from "../runtime";
 import type { SessionEngineSandboxFactory } from "../session-engines";
 import { RuntimeStore } from "../store";
+import { createWindowsSessionFactory } from "../windows-session";
 
 const database = process.env.RUNTIME_TEST_DATABASE_URL;
 if (!database) throw new Error("Set RUNTIME_TEST_DATABASE_URL to a disposable PostgreSQL database");
@@ -75,6 +76,16 @@ it("runs real PI through the runtime, relays a skill callback and resumes the sa
   const base = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
 
   const sandbox: SessionEngineSandboxFactory = async ({ sessionDirectory, callback }) => {
+    if (process.platform === "win32") {
+      const native = await createWindowsSessionFactory(root)({
+        scope, sessionId: "fixture", sessionDirectory, workspaceId: null, skills: [],
+        limits: codeLimitsSchema.parse({}), gatewayUrl: base + "/v1", callback,
+      });
+      return { ...native, spawn(command, args, env) {
+        launches.push({ callback: env.ONTOMATO_WORKBENCH_URL!, credential: env.ONTOMATO_EXECUTION_CALLBACK!, workspace: native.hostWorkspace });
+        return native.spawn(command, args, env);
+      } };
+    }
     const workspace = path.join(sessionDirectory, "workspace"), state = path.join(sessionDirectory, "native");
     await Promise.all([mkdir(path.join(workspace, "outputs"), { recursive: true }), mkdir(state, { recursive: true })]);
     let kill: (() => void) | undefined;

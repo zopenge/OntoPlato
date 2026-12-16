@@ -15,9 +15,9 @@ async function ensureDirectory(directory: string, mode: number, unavailable: () 
   }
 }
 
-/** A directory a sandbox worker can read but neither placed nor can change: created by the host, owned by it, not group or world writable. */
+/** Require a real directory. Only the POSIX sandbox has separate worker and host identities. */
 export const isHostOwnedDirectory = (stat: Stats) =>
-  stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o022) === 0;
+  stat.isDirectory() && (process.platform === "win32" || (stat.uid === process.getuid?.() && (stat.mode & 0o022) === 0));
 
 /**
  * Creates `<workspace>/<name>` as a host-owned directory. A sandbox worker can write in the workspace,

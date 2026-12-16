@@ -1,0 +1,96 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, lstat, realpath, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import path from "node:path";
+import { Duplex, PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import type { HarnessProcess } from "./adapters/contract";
+import type { SessionEngineSandboxFactory } from "./session-engines";
+import { workspaceDirectory } from "./workspaces";
+
+const launcher = fileURLToPath(new URL("./windows-engine.py", import.meta.url));
+const pi = fileURLToPath(new URL("./adapters/pi/import.mjs", import.meta.url));
+const codex = fileURLToPath(new URL("./adapters/codex/launch.mjs", import.meta.url));
+const bashPath = (value: string) => value.replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive: string) => "/" + drive.toLowerCase());
+const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+
+/** Explicit Windows development entrypoint. Runs with the developer's local permissions. */
+export function createWindowsSessionFactory(root?: string): SessionEngineSandboxFactory {
+  return async request => {
+    if (process.platform !== "win32") throw new Error("Native Windows sessions require Windows");
+    const workspace = path.join(request.sessionDirectory, "workspace");
+    const state = path.join(request.sessionDirectory, "native");
+    const bin = path.join(request.sessionDirectory, "bin");
+    for (const directory of [state, bin, ...["home", "outputs", "tmp"].map(name => path.join(workspace, name))])
+      await mkdir(directory, { recursive: true });
+    const work = path.join(workspace, "work");
+    if (request.workspaceId) {
+      if (!root) throw new Error("A runtime root is required for project sessions");
+      const tree = path.join(workspaceDirectory(root, request.scope, request.workspaceId), "tree");
+      const existing = await lstat(work).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return null; });
+      if (!existing) await symlink(tree, work, "junction");
+      else if (!existing.isSymbolicLink() || (await realpath(work)).toLowerCase() !== (await realpath(tree)).toLowerCase())
+        throw new Error("Native project link points to an unexpected workspace");
+    } else await mkdir(work, { recursive: true });
+    const python = process.env.AGENT_RUNTIME_PYTHON || "python";
+    await writeFile(path.join(bin, "python3"), `#!/bin/bash\nexec ${quote(bashPath(python))} "$@"\n`);
+    let engine: HarnessProcess | undefined;
+    let closed: Promise<void> | undefined;
+    let stopping: Promise<void> | undefined;
+    return {
+      hostWorkspace: workspace, hostState: state,
+      directories: { workspace, state, skills: request.skills },
+      gatewayBaseUrl: request.gatewayUrl,
+      callbackBaseUrl: `http://${request.callback.host}:${request.callback.port}`,
+      spawn(command, args, env) {
+        if (engine || stopping) throw new Error("Open one engine per native session");
+        const incoming = new PassThrough(), outgoing = new PassThrough();
+        const channel = Duplex.from({ readable: incoming, writable: outgoing });
+        const pipe = `\\\\.\\pipe\\ontoplato-engine-${randomUUID()}`;
+        const nativeArgs = args.map(arg => arg === "/usr/local/lib/ontomato-pi/import.mjs" ? pi : arg === "/usr/local/lib/ontomato-codex/launch.mjs" ? codex : arg);
+        if (command === "/usr/local/bin/node") command = process.execPath;
+        const child = spawn(python, [launcher, command, ...nativeArgs], {
+          cwd: workspace, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+          env: {
+            ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|PROGRAMFILES(?:\(X86\))?|TEMP|TMP|LOCALAPPDATA)$/i.test(key))),
+            HOME: path.join(workspace, "home"), USERPROFILE: path.join(workspace, "home"), TMPDIR: path.join(workspace, "tmp"),
+            PATH: [bin, path.dirname(python), process.env.GIT_BASH && path.dirname(process.env.GIT_BASH), process.env.PATH].filter(Boolean).join(path.delimiter),
+            PYTHONUTF8: "1", PYTHONDONTWRITEBYTECODE: "1", LANG: "C.UTF-8",
+            ...env, ...(env.BASH_ENV ? { BASH_ENV: env.BASH_ENV.replaceAll("\\", "/") } : {}),
+            ONTOMATO_WIN10_DEV: "1", ONTOMATO_ENGINE_PARENT: String(process.pid),
+            ONTOMATO_ENGINE_PIPE: pipe, CODEX_EXE: process.env.CODEX_EXE, GIT_BASH: process.env.GIT_BASH,
+          },
+        });
+        const server = createServer(socket => {
+          server.close();
+          outgoing.pipe(socket);
+          socket.pipe(incoming);
+          socket.on("error", error => channel.destroy(error));
+          channel.once("close", () => socket.destroy());
+          // A live PI process cannot make further progress once its private RPC pipe closes.
+          socket.once("close", () => { if (!child.stdin.writableEnded) child.kill(); });
+        });
+        let failure: Error | undefined;
+        child.once("error", error => { failure = error; });
+        server.on("error", error => { failure = error; child.kill(); });
+        server.listen(pipe);
+        closed = new Promise<void>(resolve => child.once("close", () => {
+          if (server.listening) server.close();
+          channel.end();
+          incoming.end();
+          resolve();
+        }));
+        const exited = closed.then(() => {
+          if (failure) throw failure;
+          return child.exitCode;
+        });
+        engine = { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, channel, exited, kill() { child.kill(); } };
+        return engine;
+      },
+      stop() {
+        return stopping ??= (async () => { engine?.kill(); await closed; })();
+      },
+    };
+  };
+}

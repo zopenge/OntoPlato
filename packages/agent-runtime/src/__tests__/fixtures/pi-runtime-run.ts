@@ -17,6 +17,7 @@ import type { HarnessProcess } from "../../adapters/contract";
 import { piPlugin } from "../../adapters/pi";
 import { ArtifactFiles } from "../../files";
 import { AgentRuntime } from "../../runtime";
+import { createWindowsSessionFactory } from "../../windows-session";
 import type { Scope } from "../../store";
 
 /**
@@ -235,6 +236,10 @@ export async function startPiSession(options: {
       sessionEngines: {
         open: async (_s: Scope, _sid: string, openReq: Parameters<typeof piPlugin.open>[0] & { prompt: (dirs: { state: string; workspace: string; skills: [] }) => { system: string } }) => {
           const directories = { state: runStateDir, workspace, skills: [] as [] };
+          const native = process.platform === "win32" ? await createWindowsSessionFactory()({
+            scope, sessionId, sessionDirectory: root, workspaceId: null, skills: [], limits: openReq.limits,
+            gatewayUrl: gateway.baseUrl, callback: { host: "127.0.0.1", port: 12346 },
+          }) : undefined;
           const handle = await piPlugin.open({
             sessionId,
             domainId: scope.domainId,
@@ -256,6 +261,11 @@ export async function startPiSession(options: {
             signal: openReq.signal,
             sandbox: {
               spawn(_command, _args, env) {
+                if (native) {
+                  const proc = native.spawn(_command, _args, env);
+                  activeProcesses.push(proc);
+                  return proc;
+                }
                 const child = spawn(process.execPath, [piImportProgram], {
                   cwd: workspace,
                   env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, ...env },

@@ -70,7 +70,7 @@ it("writes uploads read-only into inputs/ under their last name segment, numberi
   expect((await readdir(workspace)).sort()).toEqual(["inputs"]);
   expect(await readFile(path.join(workspace, "inputs/report (1).xlsx"), "utf8")).toBe("two");
   expect((await stat(path.join(workspace, "inputs/report.xlsx"))).mode & 0o777).toBe(0o444);
-  expect((await stat(path.join(workspace, "inputs"))).mode & 0o777).toBe(0o755);
+  if (process.platform !== "win32") expect((await stat(path.join(workspace, "inputs"))).mode & 0o777).toBe(0o755);
 });
 
 it("refuses names that climb or are absolute, and an empty or dot name", async () => {
@@ -98,6 +98,7 @@ it("refuses an inputs/ the sandbox placed first as a link or as a directory it c
   expect(linked.status).toBe(409);
   expect(await linked.json()).toMatchObject({ error: { code: "USER_ATTACHMENT_DIRECTORY_UNAVAILABLE" } });
   expect(await readdir(elsewhere)).toEqual([]);
+  if (process.platform === "win32") return; // Native sessions have no separate worker UID or POSIX permissions.
   await rm(path.join(workspace, "inputs"));
   await mkdir(path.join(workspace, "inputs"));
   await chmod(path.join(workspace, "inputs"), 0o777);

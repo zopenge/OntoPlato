@@ -52,10 +52,14 @@ export async function writeUserAttachment(workspace: string, rawName: string, by
 async function openUserAttachment(workspace: string, relative: string) {
   const directory = await lstat(path.join(workspace, USER_ATTACHMENT_DIRECTORY)).catch(notFound);
   if (!directory || !isHostOwnedDirectory(directory)) return null;
-  const handle = await open(path.join(workspace, relative), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const file = path.join(workspace, relative);
+  const entry = process.platform === "win32" ? await lstat(file).catch(notFound) : undefined;
+  if (entry !== undefined && !entry?.isFile()) return null;
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch(notFound);
   if (!handle) return null;
-  if ((await handle.stat()).isFile()) return handle;
+  const opened = await handle.stat();
+  if (opened.isFile() && (!entry || (entry.ino === opened.ino && entry.dev === opened.dev))) return handle;
   await handle.close();
   return null;
 }

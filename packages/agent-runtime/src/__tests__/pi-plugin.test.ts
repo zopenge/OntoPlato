@@ -22,6 +22,7 @@ import { resolvedModel } from "../model";
 import { SessionEngines } from "../session-engines";
 import type { RuntimeStore } from "../store";
 import { piPlugin } from "../adapters/pi";
+import { createWindowsSessionFactory } from "../windows-session";
 import { PiEvents } from "../adapters/pi/events";
 import { deferred } from "../adapters/pi/transport";
 
@@ -96,7 +97,7 @@ describe("PI 1.4.0 RPC plugin", () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "pi-plugin-test-"));
-    directories = { state: join(root, "state"), workspace: join(root, "work"), skills: [] };
+    directories = { state: join(root, "state"), workspace: join(root, "workspace"), skills: [] };
     await Promise.all([mkdir(directories.state), mkdir(directories.workspace)]);
     processes = [];
   });
@@ -116,12 +117,22 @@ describe("PI 1.4.0 RPC plugin", () => {
     return result.requests;
   }
 
-  function fixtureSandbox(): HarnessOpenRequest["sandbox"] {
+  async function fixtureSandbox(): Promise<HarnessOpenRequest["sandbox"]> {
+    const native = process.platform === "win32" ? await createWindowsSessionFactory()({
+      sessionId: "fixture", scope: { hostId: "host", domainId: "domain" }, sessionDirectory: root,
+      skills: [], workspaceId: null, limits: codeLimitsSchema.parse({}),
+      gatewayUrl: "http://127.0.0.1:12345/v1", callback: { host: "127.0.0.1", port: 12346 },
+    }) : undefined;
     return {
       spawn(command, args, env) {
         expect(command).toBe("/usr/local/bin/node");
         expect(args).toEqual(["/usr/local/lib/ontomato-pi/import.mjs"]);
         expect(JSON.stringify(env)).not.toContain("test-lease");
+        if (native) {
+          const handle = native.spawn(command, args, env);
+          processes.push(handle);
+          return handle;
+        }
         const child = spawn(process.execPath, [program], {
           cwd: directories.workspace,
           env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, ...env },
@@ -138,7 +149,7 @@ describe("PI 1.4.0 RPC plugin", () => {
         };
         processes.push(handle);
         return handle;
-    },
+      },
     };
   }
 
@@ -152,7 +163,7 @@ describe("PI 1.4.0 RPC plugin", () => {
       prompt: { system: "Only use platform resources." },
       tools: [declaration], engineTools: true, limits: codeLimitsSchema.parse({}), language: "en",
       signal: new AbortController().signal,
-      sandbox: fixtureSandbox(),
+      sandbox: await fixtureSandbox(),
       ...overrides,
     });
     return session;
@@ -206,7 +217,7 @@ describe("PI 1.4.0 RPC plugin", () => {
     } as unknown as ModelGatewayClient;
     const owner = new SessionEngines(store, root, gateway, new HarnessRegistry([piPlugin]),
       async ({ callback }) => ({
-        ...fixtureSandbox(), directories, hostWorkspace: directories.workspace, hostState: directories.state,
+        ...await fixtureSandbox(), directories, hostWorkspace: directories.workspace, hostState: directories.state,
         gatewayBaseUrl: gatewayBaseUrl + "/v1", callbackBaseUrl: `http://${callback.host}:${callback.port}`,
         async stop() {},
       }), async (_scope, _id, operation) => operation(), {
@@ -244,7 +255,7 @@ describe("PI 1.4.0 RPC plugin", () => {
       interruptedProcess.kill();
       await interruptedProcess.exited;
       const output = join(directories.workspace, "outputs", "keep.txt");
-      await mkdir(join(directories.workspace, "outputs"));
+      await mkdir(join(directories.workspace, "outputs"), { recursive: true });
       await writeFile(output, "A workspace artifact");
 
       const opened = await owner.open(scope, id, options);

@@ -58,7 +58,16 @@ export class ArtifactFiles {
     } finally {
       await file.close();
     }
-    await rename(temp, target);
+    if (process.platform === "win32") {
+      try {
+        await link(temp, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (!Buffer.from(bytes).equals(await readFile(target))) throw new Error("Artifact snapshot is corrupt", { cause: error });
+      } finally {
+        await rm(temp, { force: true });
+      }
+    } else await rename(temp, target);
     return { sha256, size: bytes.byteLength, mediaType: mediaType(name) };
   }
   /** Link the immutable blob into a session workspace without copying its bytes. */
@@ -92,6 +101,10 @@ export class ArtifactFiles {
     const visit = async (directory: string, prefix: string) => {
       let handle: Awaited<ReturnType<typeof open>>;
       try {
+        if (process.platform === "win32") {
+          const info = await lstat(directory);
+          if (info.isSymbolicLink()) throw new Error("Output snapshots cannot follow symbolic links");
+        }
         handle = await open(
           directory,
           constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
