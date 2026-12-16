@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { codeLimitsSchema } from "@ontomato/contracts/agent-runtime-code";
 import { runtimeRunSnapshotSchema, type RuntimeStartRunRequest } from "@ontomato/contracts/agent-runtime";
 import { createCodexPlugin } from "../adapters/codex";
@@ -20,6 +20,7 @@ import { RuntimeModelSettings } from "../model-settings";
 import { AgentRuntime } from "../runtime";
 import type { SessionEngineSandboxFactory } from "../session-engines";
 import { RuntimeStore } from "../store";
+import { createWindowsSessionFactory } from "../windows-session";
 
 const database = process.env.RUNTIME_TEST_DATABASE_URL;
 const binary = process.env.ONTO_TEST_CODEX;
@@ -107,9 +108,29 @@ it("uses the runtime session owner, Responses lease and MCP tool binding across 
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   const base = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
-  const gateway = await ModelGatewayProcess.start("python3");
+  const gateway = await ModelGatewayProcess.start(process.env.AGENT_RUNTIME_PYTHON || "python3");
   const { controlUrl, dataUrl } = gateway.addresses;
-  const sandbox: SessionEngineSandboxFactory = async ({ sessionDirectory, callback }) => {
+  const sandbox: SessionEngineSandboxFactory = async request => {
+    const { sessionDirectory, callback } = request;
+    if (process.platform === "win32") {
+      const version = engineLeases.length + 1;
+      const shim = path.join(root, `CLI 工具 & ${version}.${version === 1 ? "cmd" : "bat"}`);
+      await writeFile(shim, '@echo off\r\n"%FIXTURE_CODEX%" %*\r\n');
+      vi.stubEnv("CODEX_EXE", shim);
+      const directory = path.join(root, `skill 版本 ${version}`);
+      await mkdir(directory);
+      await writeFile(path.join(directory, "SKILL.md"), `---\nname: sample\ndescription: Test\n---\nVersion ${version}\n`);
+      const native = await createWindowsSessionFactory(root)({
+        ...request, skills: [{ name: "sample", directory }],
+      });
+      mounted = path.join(native.hostState, "home/.agents/skills/sample/SKILL.md");
+      return { ...native, spawn(command, args, env) {
+        engineLeases.push(env.CODEX_GATEWAY_TOKEN);
+        const child = native.spawn(command, args, { ...env, FIXTURE_CODEX: binary! });
+        child.stderr.on("data", data => logs.push(data.toString()));
+        return child;
+      } };
+    }
     const workspace = path.join(sessionDirectory, "workspace");
     const state = path.join(sessionDirectory, "native");
     await Promise.all([mkdir(path.join(workspace, "outputs"), { recursive: true }), mkdir(state, { recursive: true })]);
@@ -141,6 +162,7 @@ it("uses the runtime session owner, Responses lease and MCP tool binding across 
   const sessionId = randomUUID();
   let runtime = createRuntime();
   let serviceId: string;
+  let mounted: string | undefined;
 
   async function run(content: string, engine: string) {
     const id = randomUUID();
@@ -175,6 +197,7 @@ it("uses the runtime session owner, Responses lease and MCP tool binding across 
     });
     await runtime.store.createSession(scope, sessionId);
     await run("First Codex input", "codex");
+    if (mounted) expect(await readFile(mounted, "utf8")).toContain("Version 1");
     const binding = await runtime.store.sessionEngine(scope, sessionId);
     expect(binding).toEqual({ engine: "codex", engineRef: expect.any(String) });
     await runtime.close();
@@ -186,6 +209,7 @@ it("uses the runtime session owner, Responses lease and MCP tool binding across 
     runtime = createRuntime();
     await runtime.initialize();
     await run("Codex input after restart", "pi");
+    if (mounted) expect(await readFile(mounted, "utf8")).toContain("Version 2");
     expect(await runtime.store.sessionEngine(scope, sessionId)).toEqual(binding);
     expect(modelRequests).toHaveLength(4);
     expect(modelRequests.every(request => request.model === "gpt-5.5")).toBe(true);
@@ -203,6 +227,7 @@ it("uses the runtime session owner, Responses lease and MCP tool binding across 
       arguments: { query: "fixture" }, credential: "fixture-mcp-secret",
     })));
   } finally {
+    vi.unstubAllEnvs();
     await runtime.close();
     await gateway.stop();
     upstream.closeAllConnections();

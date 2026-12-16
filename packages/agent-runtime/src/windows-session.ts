@@ -41,7 +41,7 @@ export function createWindowsSessionFactory(root?: string): SessionEngineSandbox
     return {
       hostWorkspace: workspace, hostState: state,
       directories: { workspace, state, skills: request.skills },
-      gatewayBaseUrl: request.gatewayUrl,
+      gatewayBaseUrl: new URL("/v1", request.gatewayUrl).href,
       callbackBaseUrl: `http://${request.callback.host}:${request.callback.port}`,
       spawn(command, args, env) {
         if (engine || stopping) throw new Error("Open one engine per native session");

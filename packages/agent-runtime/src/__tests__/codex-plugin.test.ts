@@ -10,6 +10,7 @@ import { codeLimitsSchema } from "@ontomato/contracts/agent-runtime-code";
 import { NativeSessionMissing, NativeSessionRebuildRequired, toolSurfaceSignature } from "../adapters/contract";
 import type { HarnessEvent, HarnessOpenRequest, HarnessProcess, HarnessTurnHost, HarnessTurnInput } from "../adapters/contract";
 import { codexPlugin } from "../adapters/codex";
+import { CodexEvents } from "../adapters/codex/events";
 import { deferred } from "../adapters/codex/transport";
 
 type Frame = { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code: number; message: string } };
@@ -66,6 +67,17 @@ function fixture(onSend: (frame: Frame, send: (frame: Frame) => void) => void) {
   }
   return { open, frames, process };
 }
+
+it.skipIf(process.platform !== "win32")("publishes only workspace-relative Windows patch paths with portable separators", async () => {
+  const events: HarnessEvent[] = [];
+  const changes = ["C:\\目录 1\\outputs\\file.txt", "..\\outside.txt", "D:\\file.txt"].map(path => ({
+    path, diff: "added", kind: { type: "add" },
+  }));
+  const bridge = new CodexEvents({ async emit(event) { events.push(event); }, async consumed() {},
+    async invokeTool() { throw new Error("Unexpected platform tool"); } }, "test", "C:\\目录 1");
+  await bridge.notification({ method: "item/fileChange/patchUpdated", params: { changes } });
+  expect(events).toMatchObject([{ type: "run_detail", detail: { category: "file_change", path: "outputs/file.txt" } }]);
+});
 
 it("persists database context before issuing any Codex turn", async () => {
   const subject = fixture(() => {});

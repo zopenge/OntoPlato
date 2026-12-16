@@ -1,10 +1,17 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFile, mkdir, readdir, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 
 const { ONTOMATO_CODEX_BOOT: boot, CODEX_GATEWAY_TOKEN, ...environment } = process.env;
-const { binary, directories, model, engineTools, toolSurface, resume } = JSON.parse(boot);
+const settings = JSON.parse(boot);
+const { directories, model, engineTools, toolSurface, resume } = settings;
+const nativeWindows = process.platform === "win32" && environment.ONTOMATO_WIN10_DEV === "1";
+const binary = nativeWindows ? environment.CODEX_EXE : settings.binary;
+// The Linux launcher is shipped on its own. Only a native checkout needs cmd.exe for npm shims.
+const invoke = nativeWindows && /\.(cmd|bat)$/i.test(binary)
+  ? (await import("../../../../../scripts/batch-invocation.mjs")).batchInvocation
+  : (command, args) => ({ command, args });
 const codexHome = directories.state;
 const home = join(codexHome, "home");
 const codexEnvironment = { ...environment, CODEX_HOME: codexHome, HOME: home, CODEX_GATEWAY_TOKEN };
@@ -36,12 +43,13 @@ for (const name of await readdir(mounted)) {
   if (await readlink(entry) === desired.get(name)) desired.delete(name);
   else await unlink(entry);
 }
-for (const [name, directory] of desired) await symlink(directory, join(mounted, name), "dir");
+for (const [name, directory] of desired) await symlink(directory, join(mounted, name), nativeWindows ? "junction" : "dir");
 const configPath = join(codexHome, "config.toml");
 const catalog = join(codexHome, "models.json");
 const template = JSON.parse(await readFile(new URL("./model-template.json", import.meta.url), "utf8"));
-const { models: bundledModels } = JSON.parse(execFileSync(binary, ["debug", "models", "--bundled"], {
-  cwd: codexHome, env: codexEnvironment, encoding: "utf8",
+const list = invoke(binary, ["debug", "models", "--bundled"]);
+const { models: bundledModels } = JSON.parse(execFileSync(list.command, list.args, {
+  cwd: codexHome, env: codexEnvironment, encoding: "utf8", windowsHide: true, windowsVerbatimArguments: list.verbatim,
 }));
 // Gateway aliases use Codex's bundled default when they do not name a bundled model.
 const nativeModel = bundledModels.find(entry => entry.slug === model.model) ?? bundledModels[0];
@@ -70,6 +78,15 @@ stream_max_retries = 0
 
 [mcp_servers]
 `);
+if (nativeWindows) await writeFile(configPath, (await readFile(configPath, "utf8"))
+  .replace('"BASH_ENV"]', '"BASH_ENV", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "PYTHONUTF8"]'));
 process.chdir(codexHome);
 const args = [binary, "app-server", "--stdio", "--strict-config", "-c", `features.shell_tool=${nativeTools}`];
-process.execve(binary, args, codexEnvironment);
+if (nativeWindows) {
+  const server = invoke(binary, args.slice(1));
+  const child = spawn(server.command, server.args, {
+    env: codexEnvironment, stdio: "inherit", windowsHide: true, windowsVerbatimArguments: server.verbatim,
+  });
+  child.once("error", error => { console.error(error); process.exitCode = 1; });
+  child.once("exit", code => { process.exitCode = code ?? 1; });
+} else process.execve(binary, args, codexEnvironment);

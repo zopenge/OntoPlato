@@ -219,11 +219,12 @@ export class CodexEvents {
   private async fileChanges(changes: z.infer<typeof patches>) {
     const operations = { add: "added", delete: "deleted", update: "modified" } as const;
     for (const change of changes) {
-      const relative = path.posix.relative(this.workspace, path.posix.resolve(this.workspace, change.path));
-      if (!relative || relative === ".." || relative.startsWith("../")) continue;
+      const relative = path.relative(this.workspace, path.resolve(this.workspace, change.path));
+      if (!relative || path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) continue;
+      const portable = relative.split(path.sep).join("/");
       const operation = operations[change.kind.type];
-      await this.detail({ category: "file_change", key: `patch:${relative}`, scope: "run", ref: null,
-        path: relative, operation, patch: change.diff, text: `${operation}: ${relative}` });
+      await this.detail({ category: "file_change", key: `patch:${portable}`, scope: "run", ref: null,
+        path: portable, operation, patch: change.diff, text: `${operation}: ${portable}` });
     }
   }
 

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { env as nativeEnvironment, platform } from "node:process";
 import { z } from "zod";
 import type {
   HarnessOpenRequest, HarnessPlugin, HarnessProcess, HarnessSession, HarnessSteerResult,
@@ -225,7 +226,10 @@ export function createCodexPlugin(program = binary, entrypoint = launcher): Harn
           clientInfo: { name: "ontomato", version: "1" }, capabilities: { experimentalApi: true },
         });
         transport.send({ method: "initialized" });
-        const thread = { cwd: directories.workspace, model: access.model, developerInstructions: prompt.system };
+        const nativeInstructions = engineTools && platform === "win32" && nativeEnvironment.ONTOPLATO_WIN10_DEV === "1"
+          ? `\nThis development session runs on Windows. Execute portable commands with exec_command using shell ${JSON.stringify(nativeEnvironment.GIT_BASH)} and login=false. Use forward slashes in Bash paths. The python3 command uses the configured Python interpreter.`
+          : "";
+        const thread = { cwd: directories.workspace, model: access.model, developerInstructions: prompt.system + nativeInstructions };
         const response = engineRef === null
           ? await transport.request("thread/start", { ...thread, dynamicTools: sortedTools.map(tool => ({
               type: "function", name: tool.name, description: tool.description, inputSchema: tool.parameters,

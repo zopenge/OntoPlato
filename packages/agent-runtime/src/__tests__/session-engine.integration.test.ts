@@ -75,12 +75,10 @@ it("runs real PI through the runtime, relays a skill callback and resumes the sa
   await once(gateway, "listening");
   const base = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
 
-  const sandbox: SessionEngineSandboxFactory = async ({ sessionDirectory, callback }) => {
+  const sandbox: SessionEngineSandboxFactory = async request => {
+    const { sessionDirectory, callback } = request;
     if (process.platform === "win32") {
-      const native = await createWindowsSessionFactory(root)({
-        scope, sessionId: "fixture", sessionDirectory, workspaceId: null, skills: [],
-        limits: codeLimitsSchema.parse({}), gatewayUrl: base + "/v1", callback,
-      });
+      const native = await createWindowsSessionFactory(root)(request);
       return { ...native, spawn(command, args, env) {
         launches.push({ callback: env.ONTOMATO_WORKBENCH_URL!, credential: env.ONTOMATO_EXECUTION_CALLBACK!, workspace: native.hostWorkspace });
         return native.spawn(command, args, env);
