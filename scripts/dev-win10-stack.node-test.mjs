@@ -95,6 +95,16 @@ test("Workbench waits for a concurrently reloading runtime before registering sk
   await waitForNativeRuntime(`http://127.0.0.1:${runtime.address().port}`);
   assert.equal(attempts, 2);
 });
+test("the Windows job reports a failed service's exit code with its control pipe still open", { skip: !python, timeout: 15000 }, async t => {
+  const child = spawn(python, [join(import.meta.dirname, "dev-win10-job.py"), process.execPath, "-e", "process.exit(17)"], {
+    windowsHide: true,
+  });
+  t.after(() => child.kill());
+  let errors = "";
+  child.stderr.on("data", chunk => { errors += chunk; });
+  assert.equal((await once(child, "close"))[0], 17, errors);
+});
+
 test("the Windows job closes its descendant on launcher exit", { skip: !python, timeout: 15000 }, async t => {
   const child = spawn(python, [join(import.meta.dirname, "dev-win10-job.py"), process.execPath, "-e",
     "console.log(process.pid); setInterval(()=>{}, 1000)"], { windowsHide: true });

@@ -14,6 +14,15 @@ public class RAGMain {
         ProductFileSync.syncFromEnvironment();
         SpringApplication application = new SpringApplication(RAGMain.class);
         application.setBannerMode(org.springframework.boot.Banner.Mode.OFF);
-        application.run(arg);
+        try {
+            application.run(arg);
+        } catch (RuntimeException failure) {
+            // Background refresh threads can outlive a failed Spring startup and hide the exit from Maven.
+            if (java.io.File.separatorChar == '\\' && "1".equals(System.getenv("ONTOPLATO_WIN10_DEV"))) {
+                failure.printStackTrace(System.err);
+                System.exit(1);
+            }
+            throw failure;
+        }
     }
 }

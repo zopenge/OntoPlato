@@ -29,7 +29,9 @@ def bind_job():
 if __name__ == "__main__":
     bind_job()
     def parent_closed():
-        sys.stdin.buffer.read()
+        # Do not hold Python's buffered stdin lock while the service exits independently.
+        while os.read(0, 1):
+            pass
         os._exit(0)
 
     threading.Thread(target=parent_closed, daemon=True).start()
