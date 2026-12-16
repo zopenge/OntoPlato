@@ -14,6 +14,8 @@
   - **可选 Profile 与插件**：通过 `COMPOSE_PROFILES=praxis` 开启流程执行面；需要外部账密认证（如 LDAP）、跳转单点登录或目录同步时，将身份插件 JAR 放入 `backend_data/identity-plugins/<插件ID>/`，在 `backend_data/identity-plugins.yaml` 登记，并在 `.env` 配置 `ONTOMATO_IDENTITY_PLUGINS_CONFIG`、凭据变量及可选的 `ONTOMATO_PUBLIC_ORIGIN` / `ONTOMATO_TRUSTED_GATEWAY`（修改 `.env` 后须重建 `data-engine` 容器）。官方标准 LDAP（`standard-ldap`）与企业微信自建应用（`wecom`）插件托管在公开插件仓 [`ontomato-ai/ontoplato-plugins`](https://github.com/ontomato-ai/ontoplato-plugins)，详见 `deploy/identity-plugins.example.yaml` 与[身份插件开发与安装](../identity-plugins/development-and-install.md)。
 - **更新已有部署**：**不要用新版模板直接覆盖现场的 `.env`**；只按对应版本说明增改发生变化的项，保留原有的配置、密钥和数据目录，见[更新部署](operations.md#更新部署)。
 
+Windows 10 原生开发使用仓库根目录的 `.env.win10`。`pnpm dev:win10` 自动为子进程设置 `ONTOPLATO_WIN10_DEV=1`。如需为本地空域初始化对话模型，在 `.env.win10` 同时填写 `LLM_BASE_URL`、`LLM_API_KEY` 和 `LLM_MODEL`，详见[本地开发与构建](development.md)。
+
 <a name="back-up-authentication-secrets"></a>
 
 ## 认证密钥的保管与备份

@@ -43,6 +43,34 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 2. 如需指定工具位置或端口，复制 `.env.win10.example` 为 `.env.win10`，按模板填写。相对路径从仓库根目录解析。进程环境变量优先于 `.env.win10`，预检不读取 `.env`。可用 `WIN10_JAVA_HOME` 覆盖 `JAVA_HOME`，用 `PG_BIN` 指定 PostgreSQL 的 `bin` 目录。Python 优先使用 `AGENT_RUNTIME_PYTHON`，其次是 `data/gateway-venv/Scripts/python.exe`，最后查找 `PATH`。预检从 `PATH` 查找 `codex.exe`、`codex.cmd` 或 `codex.bat`；如需指定 npm 安装的入口，可将 `CODEX_EXE` 设为 `codex.cmd` 的路径。
 3. 运行 `pnpm dev:win10 check --debug` 可追加检查三个调试端口。成功时退出码为 `0`。如遇 `[error]`，按提示补齐依赖、修正路径或更改被占用的端口后重试。删除 `.env.win10` 可撤销文件覆盖。
 
+## Windows 10 原生启动与后端调试
+
+在 Windows 10 x64 的仓库根目录执行 `pnpm dev:win10`，即可在前台启动 PostgreSQL、Java 数据引擎、Agent Runtime（含 Python 模型网关）、Workbench 和 Vite。此入口只用于本机开发，Agent 脚本以当前 Windows 用户的权限运行。
+
+1. 在 PowerShell 中准备依赖。下面的命令适用于尚未创建虚拟环境和 `.env.win10` 的工作区。已有环境可直接在 `.env.win10` 中指定工具路径。建议使用 Node.js `24.24.0` 和 Codex `0.171.0`；旧版 Codex 如果缺少 `app-server --stdio --strict-config`，请将 `CODEX_EXE` 指向兼容版本。
+
+   ```powershell
+   pnpm install --frozen-lockfile
+   py -3.10 -m venv data/gateway-venv
+   .\data\gateway-venv\Scripts\python.exe -m pip install litellm==1.110.2 uvicorn==0.53.0 starlette==1.7.0 httpx==0.29.0
+   Copy-Item .env.win10.example .env.win10
+   pnpm dev:win10 check --debug
+   ```
+
+2. 需要断点时，用 `pnpm dev:win10 --debug` 启动。脚本先构建技能、SDK 和面板，再逐个等待服务就绪。首次运行还需下载 Maven 依赖。看到 `[win10] ready` 后打开终端显示的地址（默认 `http://127.0.0.1:25173`）。浏览器通过同一入口访问认证、查询、Workbench API、MCP、SDK 和事件流。修改前端样式即可验证 Vite 热更新。
+3. 空库首次启动后，从 `data/win10/.secrets/auth.env` 读取 `ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD`，用 `superAdmin` 登录。在 **超管控制台 → 新建域** 设置域管理员账号和密码。切换到域管理员后，在 **对象浏览器** 中选择对象类型并查询数据。再次启动时使用已有账号和密码。
+4. 将 IDE 的远程 JVM 调试器连接到 `127.0.0.1:25005`（`JAVA_DEBUG_PORT`），在 `HealthController` 设置断点并请求 `http://127.0.0.1:28087/health`。修改方法体后重新编译并用 HotSwap 加载；结构性变更需重启开发进程。用 Node Inspector 分别连接 `WORKBENCH_DEBUG_PORT`（`29229`）和 `AGENT_DEBUG_PORT`（`29230`），访问 `http://127.0.0.1:23000/api/health` 和 `http://127.0.0.1:23001/health`。Node 源码保存后进程自动重载，调试器可能需要重新连接。以上端口均为模板默认值。
+5. 在另一终端运行 `pnpm dev:win10 status`，确认 PostgreSQL 为 `running`、四个服务均为 `ready`。`pnpm dev:win10 logs` 显示 `data/win10/logs/` 下各服务最近的日志。端口冲突时，修改报错指出的 `.env.win10` 配置项，避免停止其他实例。启动失败时先检查相应日志和 `pnpm dev:win10 status`。
+6. 在启动终端按 `Ctrl+C` 或执行 `pnpm dev:win10 down`，再用 `status` 确认停止。脚本保留 `data/win10/` 下的数据库、凭据和会话；单独用 `db up` 启动的数据库会继续运行。调整配置前先停止服务，再用原命令启动。
+
+## Windows 10 的 PI、Codex 和脚本
+
+Windows 原生开发环境中的 PI 和 Codex 共用域模型配置。仅登录和查询数据时可以留空。
+
+1. 在 `.env.win10` 中填写兼容 OpenAI 的 `LLM_BASE_URL`（含 `/v1`）、`LLM_API_KEY` 和 `LLM_MODEL`，再启动 `pnpm dev:win10`。选择支持流式响应和工具调用的模型。三个值齐全时，Runtime 会为没有连接和模型的域初始化默认模型。已有配置请在 **系统设置 → 模型 → 服务商和模型** 中修改；移除环境变量不会删除已保存的连接。
+2. 分别使用 PI 和 Codex 智能体创建会话。上传 `sample.txt`，要求智能体用 Git Bash 运行 `cat inputs/sample.txt | tr a-z A-Z > outputs/result.txt` 并返回文件。下载结果核对内容，重新打开会话追问，再发起一个长任务验证取消。若运行失败，检查 `agent-runtime.log` 和域模型连接。
+3. 从会话工作区调用 `bash script.sh`、`node script.mjs` 或 `python3 script.py`。在 Bash 中使用正斜杠和带引号的路径，例如 `"$ONTOMATO_OUTPUT_DIR/result.txt"`。`ONTOMATO_WORKSPACE` 是工作区，`ONTOMATO_RUN_ID` 标识当前轮次。`python3` 使用配置的 Python 解释器。需要 Linux 内核或容器的脚本不在原生开发范围内。
+
 ## Windows 10 本地 PostgreSQL
 
 在 Windows 10 x64 的仓库根目录使用 `pnpm dev:win10 db` 管理当前工作区的 PostgreSQL 17。先安装 pgvector，按需在 `.env.win10` 里设置 `PG_BIN` 和 `POSTGRES_PORT`（默认 `25432`）。实例只监听 `127.0.0.1`。

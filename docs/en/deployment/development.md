@@ -43,6 +43,34 @@ Run `pnpm dev:win10 check` from the repository root on Windows 10 x64 to check t
 2. To specify tool locations or ports, copy `.env.win10.example` to `.env.win10` and edit the settings in the template. Relative paths resolve from the repository root. Process variables take precedence over `.env.win10`; the check ignores `.env`. Use `WIN10_JAVA_HOME` to override `JAVA_HOME` and `PG_BIN` for the PostgreSQL `bin` directory. Python lookup tries `AGENT_RUNTIME_PYTHON`, then `data/gateway-venv/Scripts/python.exe`, then `PATH`. The check searches `PATH` for `codex.exe`, `codex.cmd`, or `codex.bat`. To select an npm installation explicitly, set `CODEX_EXE` to the path of `codex.cmd`.
 3. Run `pnpm dev:win10 check --debug` to include the three debug ports. Success returns exit code `0`. For each `[error]`, install the missing dependency, correct the path, or change the busy port as indicated and retry. Delete `.env.win10` to remove file overrides.
 
+## Native startup and backend debugging on Windows 10
+
+Run `pnpm dev:win10` from the repository root on Windows 10 x64 to start PostgreSQL, the Java data engine, Agent Runtime (including the Python model gateway), Workbench, and Vite in the foreground. This entry point is for local development. Agent scripts run with the permissions of the current Windows user.
+
+1. Prepare the dependencies in PowerShell. The commands below assume a checkout without a virtual environment or `.env.win10`. For existing installations, set the tool paths in `.env.win10`. Node.js `24.24.0` and Codex `0.171.0` are recommended. If an older Codex lacks `app-server --stdio --strict-config`, point `CODEX_EXE` to a compatible version.
+
+   ```powershell
+   pnpm install --frozen-lockfile
+   py -3.10 -m venv data/gateway-venv
+   .\data\gateway-venv\Scripts\python.exe -m pip install litellm==1.110.2 uvicorn==0.53.0 starlette==1.7.0 httpx==0.29.0
+   Copy-Item .env.win10.example .env.win10
+   pnpm dev:win10 check --debug
+   ```
+
+2. For breakpoints, start with `pnpm dev:win10 --debug`. The script builds skills, the SDK, and panels, then waits for each service to become ready. The first run also downloads Maven dependencies. After `[win10] ready`, open the URL printed in the terminal (default `http://127.0.0.1:25173`). Authentication, queries, Workbench APIs, MCP, the SDK, and event streams use the same browser entry point. Edit a frontend style to verify Vite hot updates.
+3. After the first startup with an empty database, read `ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD` from `data/win10/.secrets/auth.env` and sign in as `superAdmin`. Set the Domain Admin Account and Domain Admin Password in **Super Admin Console → Create Domain**. Sign in as the domain administrator, select an object type in **Object browser**, and query the data. Use the existing credentials on subsequent starts.
+4. Attach your IDE's remote JVM debugger to `127.0.0.1:25005` (`JAVA_DEBUG_PORT`), set a breakpoint in `HealthController`, and request `http://127.0.0.1:28087/health`. Recompile and use HotSwap for method body edits. Restart the development process for structural changes. Attach Node Inspector to `WORKBENCH_DEBUG_PORT` (`29229`) and `AGENT_DEBUG_PORT` (`29230`), then visit `http://127.0.0.1:23000/api/health` and `http://127.0.0.1:23001/health`, respectively. Saving Node sources reloads the processes; you may need to reattach the debugger. All ports here are template defaults.
+5. Run `pnpm dev:win10 status` in a second terminal. Expect PostgreSQL to be `running` and all four services to be `ready`. `pnpm dev:win10 logs` shows the latest service logs from `data/win10/logs/`. On a port conflict, change the reported setting in `.env.win10` to avoid stopping other instances. If startup fails, check the corresponding log and `pnpm dev:win10 status` first.
+6. Press `Ctrl+C` in the original terminal or run `pnpm dev:win10 down`, then check `status`. The database, credentials, and sessions persist under `data/win10/`. A database started separately with `db up` stays running. Stop services before changing settings, then use the original startup command again.
+
+## PI, Codex, and scripts on Windows 10
+
+PI and Codex share the domain model settings in native Windows development. You can leave them empty for sign-in and data queries.
+
+1. Set `LLM_BASE_URL` (including `/v1`), `LLM_API_KEY`, and `LLM_MODEL` for an OpenAI-compatible service in `.env.win10`, then start `pnpm dev:win10`. Choose a model that supports streaming and tool calls. With all three values set, the runtime initializes a default model for domains with no connections or models. Edit existing settings in **System settings → Models → Providers & models**. Removing environment variables does not delete saved connections.
+2. Start separate sessions with PI and Codex agents. Upload `sample.txt`, ask the agent to run `cat inputs/sample.txt | tr a-z A-Z > outputs/result.txt` in Git Bash and return the file. Download and check the result, reopen the session for a follow-up, then start a long task and cancel it. If a run fails, check `agent-runtime.log` and the domain model connection.
+3. Run `bash script.sh`, `node script.mjs`, or `python3 script.py` from the session workspace. Use forward slashes and quoted paths in Bash, for example `"$ONTOMATO_OUTPUT_DIR/result.txt"`. `ONTOMATO_WORKSPACE` names the workspace and `ONTOMATO_RUN_ID` identifies the current turn. `python3` uses the configured interpreter. Scripts requiring a Linux kernel or containers are outside the scope of native development.
+
 ## Local PostgreSQL on Windows 10
 
 Run `pnpm dev:win10 db` commands from the repository root on Windows 10 x64 to manage PostgreSQL 17 for this checkout. Install pgvector first and set `PG_BIN` and `POSTGRES_PORT` (default `25432`) in `.env.win10` as needed. The server listens only on `127.0.0.1`.

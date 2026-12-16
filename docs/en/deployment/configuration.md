@@ -14,6 +14,8 @@ All deployment parameters for an instance are stored in `.env` in the deployment
   - **Optional profiles and plugins**: set `COMPOSE_PROFILES=praxis` to enable the workflow execution plane. For external password authentication (such as LDAP), redirect SSO, or directory sync, place identity plugin JARs under `backend_data/identity-plugins/<plugin-id>/`, register them in `backend_data/identity-plugins.yaml`, and configure `ONTOMATO_IDENTITY_PLUGINS_CONFIG`, credential variables, and optional `ONTOMATO_PUBLIC_ORIGIN` / `ONTOMATO_TRUSTED_GATEWAY` in `.env` (recreate `data-engine` after editing `.env`). The official standard LDAP (`standard-ldap`) and WeCom self-built app (`wecom`) plugins are hosted in [`ontomato-ai/ontoplato-plugins`](https://github.com/ontomato-ai/ontoplato-plugins); see `deploy/identity-plugins.example.yaml` and [Identity plugin development and installation](../identity-plugins/development-and-install.md).
 - **Updating an existing deployment**: **do not overwrite the site's `.env` with the new template**; add or update only the entries that changed for that version, preserving existing configuration, secrets, and data directories—see [Update deployment](operations.md#update-the-deployment).
 
+Native Windows 10 development uses `.env.win10` in the repository root. `pnpm dev:win10` sets `ONTOPLATO_WIN10_DEV=1` for its child processes. To initialize a chat model in an empty local model library, set `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` together in `.env.win10`. See [Local development and builds](development.md).
+
 <a name="back-up-authentication-secrets"></a>
 
 ## Safeguard and back up authentication secrets
