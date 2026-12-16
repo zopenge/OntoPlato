@@ -184,7 +184,7 @@ export class SessionEngines {
                 ONTOMATO_WORKSPACE: directories.workspace,
                 ONTOMATO_SOURCE_DIR: path.posix.join(directories.workspace, "work"),
                 ONTOMATO_OUTPUT_DIR: path.posix.join(directories.workspace, "outputs"),
-                PYTHONPATH: directories.skills.map(skill => path.posix.join(skill.directory, "python")).join(":"),
+                PYTHONPATH: directories.skills.map(skill => path.posix.join(skill.directory, "python")).join(path.delimiter),
                 ONTOMATO_ASSISTANT_SESSION_ID: id,
                 ONTOMATO_AGENT_COMMAND_URL: callbackUrl + "/commands",
                 ...businessCallbackEnvironment(callbackUrl, token),

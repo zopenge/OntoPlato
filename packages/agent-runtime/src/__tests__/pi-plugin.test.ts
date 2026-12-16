@@ -421,6 +421,7 @@ describe("PI 1.4.0 RPC plugin", () => {
     const assistant = target.events.filter((event) =>
       (event.type === "message_start" || event.type === "message_end") && event.message.role === "assistant");
     expect(assistant.map(event => event.type)).toEqual(["message_start", "message_end", "message_start", "message_end"]);
+    if (process.platform === "win32") expect(assistant[0]).toMatchObject({ message: { content: [] } });
     expect(assistant[0]).toHaveProperty("nativeId", (assistant[1] as { nativeId: string }).nativeId);
     expect(target.events).toContainEqual(expect.objectContaining({
       type: "message_end", message: expect.objectContaining({ role: "assistant", usage: expect.objectContaining({ totalTokens: 34 }) }),

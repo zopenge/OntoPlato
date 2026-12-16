@@ -12,7 +12,8 @@ import { workspaceDirectory } from "./workspaces";
 const launcher = fileURLToPath(new URL("./windows-engine.py", import.meta.url));
 const pi = fileURLToPath(new URL("./adapters/pi/import.mjs", import.meta.url));
 const codex = fileURLToPath(new URL("./adapters/codex/launch.mjs", import.meta.url));
-const bashPath = (value: string) => value.replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive: string) => "/" + drive.toLowerCase());
+const portablePath = (value: string) => value.replaceAll("\\", "/");
+const bashPath = (value: string) => portablePath(value).replace(/^([a-z]):/i, (_, drive: string) => "/" + drive.toLowerCase());
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 /** Explicit Windows development entrypoint. Runs with the developer's local permissions. */
@@ -40,7 +41,11 @@ export function createWindowsSessionFactory(root?: string): SessionEngineSandbox
     let stopping: Promise<void> | undefined;
     return {
       hostWorkspace: workspace, hostState: state,
-      directories: { workspace, state, skills: request.skills },
+      // Forward slashes work in both native tools and the Bash commands in preloaded skills.
+      directories: {
+        workspace: portablePath(workspace), state: portablePath(state),
+        skills: request.skills.map(({ name, directory }) => ({ name, directory: portablePath(directory) })),
+      },
       gatewayBaseUrl: new URL("/v1", request.gatewayUrl).href,
       callbackBaseUrl: `http://${request.callback.host}:${request.callback.port}`,
       spawn(command, args, env) {
