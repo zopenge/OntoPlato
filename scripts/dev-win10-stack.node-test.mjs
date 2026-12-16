@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { createServer } from "node:http";
 import { test } from "node:test";
@@ -39,6 +40,22 @@ test("service credentials persist in the native data root and callbacks follow t
 });
 
 const python = process.platform === "win32" && process.env.WIN10_TEST_PYTHON;
+test("the runtime preload cannot import a database or model from the app's .env", { skip: process.platform !== "win32" }, async t => {
+  const { serviceEnvironment, services } = await import("./dev-win10-stack.mjs");
+  const root = mkdtempSync(join(tmpdir(), "native-env-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const config = loadWin10Config(root, {});
+  mkdirSync(config.dirs.data, { recursive: true });
+  writeFileSync(join(config.dirs.data, "postgres.password"), "fixture\n");
+  writeFileSync(join(root, ".env"), "AGENT_RUNTIME_DATABASE_URL=stale\nLLM_MODEL=stale\n");
+  const runtime = services(config, false)[1];
+  const dotenv = createRequire(new URL("../apps/agent-runtime/package.json", import.meta.url)).resolve("dotenv/config");
+  const result = execFileSync(process.execPath, ["-r", dotenv, "-e",
+    "console.log(!!process.env.AGENT_RUNTIME_DATABASE_URL || !!process.env.LLM_MODEL)"], {
+    env: { ...serviceEnvironment(config), ...runtime.extra }, cwd: root, encoding: "utf8",
+  });
+  assert.equal(result.trim(), "false");
+});
 test("Workbench waits for a concurrently reloading runtime before registering skills", async t => {
   const { waitForNativeRuntime } = await import("./dev-win10-runtime-ready.mjs");
   let attempts = 0;

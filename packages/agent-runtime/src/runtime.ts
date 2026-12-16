@@ -56,7 +56,7 @@ import { RuntimeError, safeMessage } from "./errors";
 import { sessionSandboxDirectory } from "./sandbox";
 import { connectMcp } from "./tools";
 import { RuntimeMcpServices } from "./mcp";
-import { RuntimeModelSettings } from "./model-settings";
+import { RuntimeModelSettings, type ModelSeed } from "./model-settings";
 import { modelKeySealKey } from "@ontomato/contracts/model-key-seal";
 import { stageSessionFile } from "./session-file";
 import { assertUserAttachments, attachmentModelMessage, readUserAttachment, writeUserAttachment } from "./user-attachments";
@@ -128,7 +128,7 @@ export interface RuntimeOptions {
   root: string;
   hosts: RuntimeHost[];
   modelRuntimeToken?: string;
-  modelSeed?: { baseUrl?: string; apiKey?: string; modelName?: string };
+  modelSeed?: ModelSeed;
   eventBufferSize?: number;
   agentProviders?: AgentProvider[];
   engineRegistry: HarnessRegistry;

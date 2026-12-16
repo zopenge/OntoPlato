@@ -44,7 +44,8 @@ export function services({ root, ports, env, model }, debug) {
         `-Dspring-boot.run.jvmArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=${host}:${ports.JAVA_DEBUG_PORT}`,
       ] : [])],
     },
-    { ...watched("agent-runtime", ports.AGENT_DEBUG_PORT), extra: model, health: `${env.AGENT_RUNTIME_URL}/health` },
+    // Prevent dotenv/config in the app entrypoint from loading an unrelated apps/agent-runtime/.env.
+    { ...watched("agent-runtime", ports.AGENT_DEBUG_PORT), extra: { ...model, DOTENV_CONFIG_PATH: "NUL" }, health: `${env.AGENT_RUNTIME_URL}/health` },
     { ...watched("workbench", ports.WORKBENCH_DEBUG_PORT), health: `${env.WORKBENCH_INTERNAL_URL}/api/health` },
     {
       name: "web", cwd: join(root, "apps/workbench"), health: `http://${host}:${ports.DEV_WEB_PORT}/`,

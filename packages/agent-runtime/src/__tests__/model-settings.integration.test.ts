@@ -25,13 +25,25 @@ describe("persisted domain model settings and upgrade", () => {
     await store.close(); const pool = new pg.Pool({ connectionString: database });
     await pool.query(`DROP SCHEMA "${schema}" CASCADE`); await pool.end();
   });
+  it("can provision a previously empty development domain on restart without overwriting configured models", async () => {
+    await models.get("empty");
+    await models.save("configured", draft());
+    const seed = { modelName: "local-chat", baseUrl: "http://127.0.0.1:9/v1", apiKey: "fixture" };
+    const standard = new RuntimeModelSettings(store, "seal-token", seed);
+    await standard.initialize();
+    expect((await standard.options("empty")).models).toEqual([]);
+    const development = new RuntimeModelSettings(store, "seal-token", { ...seed, seedEmptyOnStartup: true });
+    await development.initialize();
+    expect((await development.options("empty")).models).toHaveLength(1);
+    expect((await development.options("configured")).defaultModel).toBe("vendor/chat");
+  });
   it("encrypts keys, masks reads, retains matched masks and rejects foreign masks atomically", async () => {
     const saved = await models.save("d1", draft());
     expect(saved.connections.gateway!.apiKey).toBe("******0001");
     const raw = (await store.pool.query(`SELECT settings FROM ${store.table("model_settings")} WHERE domain_id='d1'`)).rows[0].settings;
     expect(raw.connections.gateway.apiKey).toMatch(/^enc:v1:/);
     expect(JSON.stringify(raw)).not.toContain("sk-first");
-    const { descriptions: _descriptions, ...write } = saved;
+    const { descriptions: _descriptions, providers: _providers, defaultContextWindow: _defaultContextWindow, ...write } = saved;
     await models.save("d1", write);
     await expect(models.save("d2", write)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     await expect(models.save("d1", { ...write, connections: { gateway: { ...saved.connections.gateway, apiKey: "******9999" } } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });

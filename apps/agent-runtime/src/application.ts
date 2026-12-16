@@ -61,7 +61,10 @@ export async function startAgentRuntime(sandboxFactory: (store: RuntimeStore, ro
     engineRegistry: installedHarnesses,
     openEngineSandbox: sandboxFactory(store, root),
     modelRuntimeToken: process.env.ONTOMATO_MODEL_RUNTIME_TOKEN,
-    modelSeed: { baseUrl: process.env.LLM_BASE_URL, apiKey: process.env.LLM_API_KEY, modelName: process.env.LLM_MODEL },
+    modelSeed: {
+      baseUrl: process.env.LLM_BASE_URL, apiKey: process.env.LLM_API_KEY, modelName: process.env.LLM_MODEL,
+      seedEmptyOnStartup: process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1",
+    },
     agentProviders: z.array(z.object({ id: z.string().min(1), hostId: z.string().min(1), url: z.string().url(), token: z.string().min(1) }).strict()).parse(jsonSetting("AGENT_CHANNEL_PROVIDERS")),
     eventBufferSize: process.env.AGENT_RUNTIME_EVENT_BUFFER_SIZE
       ? z.coerce

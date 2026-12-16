@@ -33,15 +33,22 @@ function configuredModel<Kind extends ModelEntry["type"]>(
   return model?.type === kind ? model as Extract<ModelEntry, { type: Kind }> : undefined;
 }
 
+export interface ModelSeed {
+  baseUrl?: string;
+  apiKey?: string;
+  modelName?: string;
+  seedEmptyOnStartup?: boolean;
+}
+
 /** One model library per domain; every mutation and upgrade shares the same transaction lock. */
 export class RuntimeModelSettings {
   constructor(private readonly store: RuntimeStore, private readonly token: string | undefined,
-    private readonly seed: { baseUrl?: string; apiKey?: string; modelName?: string } = {}) {}
+    private readonly seed: ModelSeed = {}) {}
   async initialize() {
     await this.store.pool.query(`CREATE TABLE IF NOT EXISTS ${this.store.table("model_migration")} (
       domain_id text PRIMARY KEY, references_map jsonb NOT NULL DEFAULT '{}', imported_embedding text)`);
     const rows = (await this.store.pool.query(`SELECT domain_id FROM ${this.store.table("model_settings")}`)).rows;
-    for (const row of rows) await this.read(row.domain_id);
+    for (const row of rows) await this.store.transaction(c => this.current(c, row.domain_id, this.seed.seedEmptyOnStartup));
   }
   private keys(data: ModelSettingsWrite, fn: (value: string) => string): ModelSettingsWrite {
     return { ...data, connections: Object.fromEntries(Object.entries(data.connections)
@@ -63,14 +70,21 @@ export class RuntimeModelSettings {
       ON CONFLICT(domain_id) DO UPDATE SET settings=EXCLUDED.settings`,
     [domain, JSON.stringify(this.keys(data, value => sealModelKey(value, this.token)))]);
   }
-  private async current(c: PoolClient, domain: string) {
+  private async current(c: PoolClient, domain: string, seedEmpty = false) {
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([this.store.schema, "model_settings", domain])]);
     const row = (await c.query(`SELECT settings FROM ${this.store.table("model_settings")} WHERE domain_id=$1`, [domain])).rows[0];
-    if (row?.settings.connections && row.settings.models) return this.open(row.settings);
+    const { baseUrl, apiKey, modelName } = this.seed;
     let legacy: unknown = row?.settings;
-    if (!row && this.seed.baseUrl && this.seed.apiKey && this.seed.modelName)
-      legacy = { models: [{ name: "default", modelName: this.seed.modelName, baseUrl: this.seed.baseUrl,
-        apiKeys: [sealModelKey(this.seed.apiKey, this.token)], timeout: "PT300S", temperature: 0, topP: 0.1 }], defaultModelId: "default" };
+    if (row?.settings.connections && row.settings.models) {
+      const saved = this.open(row.settings);
+      // A Windows developer can log in before adding model settings to .env.win10.
+      if (!seedEmpty || !baseUrl || !apiKey || !modelName || Object.keys(saved.connections).length || Object.keys(saved.models).length)
+        return saved;
+      legacy = undefined;
+    }
+    if (legacy === undefined && baseUrl && apiKey && modelName)
+      legacy = { models: [{ name: "default", modelName, baseUrl,
+        apiKeys: [sealModelKey(apiKey, this.token)], timeout: "PT300S", temperature: 0, topP: 0.1 }], defaultModelId: "default" };
     const migrated = legacy ? migrateLegacyModelSettings(legacy, key => openSealedModelKey(key, this.token)) : null;
     const settings = migrated?.settings ?? emptyModelSettings();
     await this.write(c, domain, settings);
