@@ -151,6 +151,8 @@ function writeOrCheck(targetPath, expectedBuffer, stale) {
     if (!actual.equals(buf)) stale.push(rel);
     return;
   }
+  // Parallel Windows development builds can have the same generated bundle open for reading.
+  if (process.platform === "win32" && fs.existsSync(targetPath) && fs.readFileSync(targetPath).equals(buf)) return;
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, buf);
 }
