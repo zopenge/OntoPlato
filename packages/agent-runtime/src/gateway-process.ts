@@ -19,8 +19,8 @@ export class ModelGatewayProcess {
   private constructor(readonly addresses: ModelGatewayAddresses, private readonly child: ChildProcess) {}
 
   static async start(python: string): Promise<ModelGatewayProcess> {
-    const child = spawn(python, [SERVER], { stdio: ["ignore", "pipe", "pipe"] });
-    child.stderr.on("data", (chunk: Buffer) => runtimeLogger.downstream({ target: "model-gateway", message: chunk.toString().trim() || "model gateway" }));
+    const child = spawn(python, [SERVER], { stdio: [process.platform === "win32" ? "pipe" : "ignore", "pipe", "pipe"] });
+    child.stderr!.on("data", (chunk: Buffer) => runtimeLogger.downstream({ target: "model-gateway", message: chunk.toString().trim() || "model gateway" }));
     const ports = await new Promise<{ control: number; data: number }>((resolve, reject) => {
       let out = "";
       child.once("error", reject);
@@ -42,7 +42,8 @@ export class ModelGatewayProcess {
   async stop(): Promise<void> {
     if (this.child.exitCode !== null) return;
     const exited = new Promise<void>(resolve => this.child.once("exit", () => resolve()));
-    this.child.kill("SIGTERM");
+    if (process.platform === "win32") this.child.stdin?.end();
+    else this.child.kill("SIGTERM");
     await exited;
   }
 }

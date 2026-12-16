@@ -117,6 +117,16 @@ export class SkillRegistry {
       try {
         await rename(temp, directory);
       } catch (e) {
+        if (process.platform === "win32" && (e as NodeJS.ErrnoException).code === "EPERM") {
+          // Windows reports EPERM when the immutable destination already exists.
+          // Check the published bytes before accepting a concurrent/repeated publication.
+          const existing = await lstat(directory).catch(() => null);
+          if (!existing?.isDirectory() || existing.isSymbolicLink()) throw e;
+          for (const file of files) {
+            const target = path.join(directory, file.path);
+            if ((await lstat(target)).isSymbolicLink() || await readFile(target, "utf8") !== file.content) throw e;
+          }
+        } else
         if (
           !["EEXIST", "ENOTEMPTY"].includes((e as { code?: string }).code ?? "")
         )

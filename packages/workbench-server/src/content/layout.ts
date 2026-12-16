@@ -79,6 +79,9 @@ export function runtimeRoot(): string {
 }
 
 export function runtimeDataDir(...segments: string[]): string {
+  if (!overrides && process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1") {
+    return path.join(runtimeRoot(), "data", "win10", "workbench", ...segments);
+  }
   return path.join(runtimeRoot(), "data", ...segments);
 }
 

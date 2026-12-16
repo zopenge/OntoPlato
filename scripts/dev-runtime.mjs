@@ -6,12 +6,12 @@ import { parseEnv as readDotEnv } from "node:util";
 import { ensureRuntimeCredentials } from "./runtime-credentials.mjs";
 
 export function runtimeEnvironment(
-  { root, runtimeDatabase },
+  { root, runtimeDatabase, loadEnvFile = true },
   inherited = process.env,
 ) {
   const file = join(root, ".env");
   const env = {
-    ...(existsSync(file) ? readDotEnv(readFileSync(file, "utf8")) : {}),
+    ...(loadEnvFile && existsSync(file) ? readDotEnv(readFileSync(file, "utf8")) : {}),
     ...inherited,
   };
   ensureRuntimeCredentials(root, env);

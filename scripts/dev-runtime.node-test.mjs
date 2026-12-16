@@ -23,7 +23,8 @@ test("dev shares a persistent credential and keeps data in the calling checkout"
   assert.equal(first.ONTOMATO_AUTH_SALT, second.ONTOMATO_AUTH_SALT);
   assert.ok(first.ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD);
   assert.equal(first.ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD, second.ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD);
-  assert.equal(statSync(join(root, ".secrets/auth.env")).mode & 0o777, 0o600);
+  if (process.platform !== "win32")
+    assert.equal(statSync(join(root, ".secrets/auth.env")).mode & 0o777, 0o600);
   assert.equal(configuration("server", product, first).env.ONTOMATO_MODEL_RUNTIME_TOKEN,
     second.ONTOMATO_MODEL_RUNTIME_TOKEN);
   const hosts = JSON.parse(first.AGENT_RUNTIME_HOSTS);
@@ -43,7 +44,8 @@ test("dev shares a persistent credential and keeps data in the calling checkout"
   assert.equal(new URL(JSON.parse(first.AGENT_CHANNEL_PROVIDERS).find(provider => provider.id === "ontology").url).origin,
     "http://127.0.0.1:18087");
   assert.equal(relative(root, first.AGENT_RUNTIME_ROOT).startsWith(".."), false);
-  assert.equal(statSync(join(root, ".secrets/agent-runtime.env")).mode & 0o777, 0o600);
+  if (process.platform !== "win32")
+    assert.equal(statSync(join(root, ".secrets/agent-runtime.env")).mode & 0o777, 0o600);
   assert.doesNotMatch(readFileSync(join(root, ".env"), "utf8"), /AGENT_RUNTIME_SERVICE_TOKEN/);
   // Still identify native processes left by older development entries.
   const command = `node /public/node_modules/tsx/dist/cli.mjs watch /public/apps/agent-runtime/src/index.ts --dev-root ${root}`;

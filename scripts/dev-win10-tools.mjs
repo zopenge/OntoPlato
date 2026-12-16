@@ -69,9 +69,26 @@ export function postgresTools(pgBin, { provision = true } = {}) {
   return { bin, version, vector: provision ? checkPgvector(bin) : undefined };
 }
 
-export function checkWin10Tools({ root, tools }) {
-  const found = [], errors = [];
+export function resolveWin10Tools({ root, tools }) {
   const programFiles = process.env.ProgramFiles || "C:/Program Files";
+  const compiler = fromPath("javac.exe");
+  const git = fromPath("git.exe");
+  const venv = join(root, "data/gateway-venv/Scripts/python.exe");
+  const candidates = [join(programFiles, "Git/bin/bash.exe")];
+  if (git) candidates.unshift(join(dirname(git), "../bin/bash.exe"));
+  return {
+    ...tools, node: tools.node || process.execPath,
+    javaHome: tools.javaHome || (compiler ? dirname(dirname(compiler)) : join(programFiles, "Java/jdk-21")),
+    bash: tools.bash || candidates.find(isFile) || fromPath("bash.exe") || "bash.exe",
+    python: tools.python || (isFile(venv) ? venv : fromPath("python.exe") || "python.exe"),
+    codex: tools.codex || fromPath("codex.exe", "codex.cmd", "codex.bat"),
+  };
+}
+
+export function checkWin10Tools(config) {
+  const { root } = config;
+  const tools = resolveWin10Tools(config);
+  const found = [], errors = [];
   function check(label, repair, probe) {
     try {
       found.push(`${label}: ${probe()}`);
@@ -88,15 +105,9 @@ export function checkWin10Tools({ root, tools }) {
   check("pnpm", "Set PNPM_EXE to pnpm.cmd or pnpm.exe", () =>
     version("pnpm", tools.pnpm || fromPath("pnpm.cmd") || fromPath("pnpm.exe") || "pnpm.cmd"));
   check("Git", "Add Git for Windows to PATH", () => version("git", fromPath("git.exe") || "git.exe"));
-  check("Git Bash", "Set GIT_BASH to Git for Windows bin/bash.exe", () => {
-    const git = fromPath("git.exe");
-    const candidates = [join(programFiles, "Git/bin/bash.exe")];
-    if (git) candidates.unshift(join(dirname(git), "../bin/bash.exe"));
-    return version("bash", tools.bash || candidates.find(isFile) || fromPath("bash.exe") || "bash.exe");
-  });
+  check("Git Bash", "Set GIT_BASH to Git for Windows bin/bash.exe", () => version("bash", tools.bash));
   check("JDK 21", "Set WIN10_JAVA_HOME to the JDK directory", () => {
-    const compiler = fromPath("javac.exe");
-    const bin = tools.javaHome ? join(tools.javaHome, "bin") : compiler ? dirname(compiler) : join(programFiles, "Java/jdk-21/bin");
+    const bin = join(tools.javaHome, "bin");
     version("java", join(bin, "java.exe"), ["-version"]);
     return version("javac", join(bin, "javac.exe"), ["-version"]);
   });
@@ -105,8 +116,7 @@ export function checkWin10Tools({ root, tools }) {
     return `${version} (${bin}), pgvector ${vector}`;
   });
   check("Python gateway", "Set AGENT_RUNTIME_PYTHON to Python 3.10 with litellm, uvicorn, starlette and httpx", () => {
-    const venv = join(root, "data/gateway-venv/Scripts/python.exe");
-    const python = tools.python || (isFile(venv) ? venv : fromPath("python.exe") || "python.exe");
+    const python = tools.python;
     const info = version("python", python);
     run(python, ["-B", "-c", [
       "from importlib.util import find_spec",
@@ -116,7 +126,7 @@ export function checkWin10Tools({ root, tools }) {
     return info;
   });
   check("Codex", "Set CODEX_EXE to codex.exe or codex.cmd", () => {
-    const file = tools.codex || fromPath("codex.exe", "codex.cmd", "codex.bat");
+    const file = tools.codex;
     if (!file) throw new Error("Codex CLI not found on PATH");
     return version("codex", file);
   });

@@ -60,7 +60,9 @@ export function loadWin10Config(root, inherited = process.env) {
     node: path(settings.NODE_EXE), pnpm: path(settings.PNPM_EXE), bash: path(settings.GIT_BASH),
     python: path(settings.AGENT_RUNTIME_PYTHON), codex: path(settings.CODEX_EXE),
   };
-  return { root, dirs, tools, ports, env, webUrl: url(ports.DEV_WEB_PORT) };
+  const model = Object.fromEntries(["LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"]
+    .filter(key => settings[key]).map(key => [key, settings[key]]));
+  return { root, dirs, tools, ports, env, model, webUrl: url(ports.DEV_WEB_PORT) };
 }
 
 export async function checkWin10Ports(ports, debug = false) {
@@ -94,9 +96,13 @@ async function main(args) {
     console.log(`PostgreSQL ${state} (${host}:${config.ports.POSTGRES_PORT})`);
     return;
   }
+  if (!args.length || (args.length === 1 && ["--debug", "up", "status", "logs", "down"].includes(args[0]))) {
+    const { runStack } = await import("./dev-win10-stack.mjs");
+    return runStack(config, args[0] === "--debug" ? "up" : args[0] || "up", args[0] === "--debug");
+  }
   if (args[0] === "check") args.shift();
   if (args.length && (args.length !== 1 || args[0] !== "--debug")) {
-    throw new Error("Usage: pnpm dev:win10 check [--debug] | db up|status|down");
+    throw new Error("Usage: pnpm dev:win10 [--debug] | status | logs | down | check [--debug] | db up|status|down");
   }
   const { found, errors } = checkWin10Tools(config);
   for (const result of found) console.log(`[ok] ${result}`);

@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { loadWin10Config } from "./dev-win10.mjs";
+
+test("service credentials persist in the native data root and callbacks follow the selected ports", async t => {
+  const { serviceEnvironment, services } = await import("./dev-win10-stack.mjs");
+  const root = mkdtempSync(join(tmpdir(), "native 服务-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, ".env"), "DATABASE_URL=stale\nAGENT_CHANNEL_PROVIDERS=bad\n");
+  const config = loadWin10Config(root, {
+    WIN10_JAVA_HOME: "jdk", AGENT_RUNTIME_PYTHON: "python.exe", GIT_BASH: "bash.exe", CODEX_EXE: "codex.exe",
+    PORT: "35567", SERVER_PORT: "35568", JAVA_DEBUG_PORT: "35569", AGENT_DEBUG_PORT: "35570", WORKBENCH_DEBUG_PORT: "35571",
+  });
+  mkdirSync(config.dirs.data, { recursive: true });
+  writeFileSync(join(config.dirs.data, "postgres.password"), "local-test-value\n");
+  const first = serviceEnvironment(config);
+  const second = serviceEnvironment(config);
+  assert.ok(first.AGENT_RUNTIME_SERVICE_TOKEN);
+  assert.equal(first.AGENT_RUNTIME_SERVICE_TOKEN, second.AGENT_RUNTIME_SERVICE_TOKEN);
+  assert.equal(first.POSTGRES_PASSWORD, "local-test-value");
+  assert.equal(first.DATABASE_URL, undefined);
+  assert.equal(existsSync(join(root, ".secrets")), false);
+  assert.ok(existsSync(join(root, "data/win10/.secrets/auth.env")));
+  assert.deepEqual(JSON.parse(first.AGENT_CHANNEL_PROVIDERS).map(p => p.url), [
+    "http://127.0.0.1:35567/internal/agent-channel", "http://127.0.0.1:35568/platform/agent-channel",
+  ]);
+  const [java, runtime, workbench] = services(config, true);
+  assert.match(java.args.join(" "), /jdwp=.*127\.0\.0\.1:35569/);
+  assert.ok(runtime.args.includes("--inspect=127.0.0.1:35570"));
+  assert.ok(workbench.args.includes("--inspect=127.0.0.1:35571"));
+  assert.ok(services(config, false).every(s => !/jdwp|--inspect/.test(s.args.join(" "))));
+});
+
+const python = process.platform === "win32" && process.env.WIN10_TEST_PYTHON;
+test("the Windows job closes its descendant on launcher exit", { skip: !python, timeout: 15000 }, async t => {
+  const child = spawn(python, [join(import.meta.dirname, "dev-win10-job.py"), process.execPath, "-e",
+    "console.log(process.pid); setInterval(()=>{}, 1000)"], { windowsHide: true });
+  t.after(() => child.kill());
+  const reader = createInterface({ input: child.stdout });
+  const result = await reader[Symbol.asyncIterator]().next();
+  const pid = Number(result.value);
+  assert.ok(pid > 0);
+  process.kill(pid, 0);
+  const closed = once(child, "close");
+  child.kill();
+  await closed;
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("Windows model gateway serves both ports and stops on parent disconnect", { skip: !python, timeout: 45000 }, async t => {
+  const child = spawn(python, [join(import.meta.dirname, "../packages/agent-runtime/gateway/server.py")], {
+    env: { ...process.env, PYTHONUTF8: "1", LITELLM_LOCAL_MODEL_COST_MAP: "True" }, windowsHide: true,
+  });
+  t.after(() => child.kill());
+  let errors = "";
+  child.stderr.on("data", chunk => { errors += chunk; });
+  const closed = once(child, "close");
+  const line = await createInterface({ input: child.stdout })[Symbol.asyncIterator]().next();
+  assert.ok(line.value, errors);
+  const { control, data } = JSON.parse(line.value);
+  for (const port of [control, data]) {
+    const response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(3000) });
+    assert.equal(response.status, 404);
+  }
+  child.stdin.end();
+  assert.equal((await closed)[0], 0, errors);
+});

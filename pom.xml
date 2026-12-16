@@ -37,6 +37,7 @@
         <revision>5.0.0</revision>
         <!-- spring-boot:run executes in every module selected with -am; only apps/data-engine turns it on. -->
         <spring-boot.run.skip>true</spring-boot.run.skip>
+        <ontoplato.dev.root>${project.basedir}/.dev</ontoplato.dev.root>
         <java.version>21</java.version>
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
@@ -137,9 +138,9 @@
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <configuration>
                         <mainClass>io.ontomato.dataengine.RAGMain</mainClass>
-                        <workingDirectory>${project.basedir}/.dev</workingDirectory>
+                        <workingDirectory>${ontoplato.dev.root}</workingDirectory>
                         <additionalClasspathElements>
-                            <additionalClasspathElement>${project.basedir}/.dev/conf</additionalClasspathElement>
+                            <additionalClasspathElement>${ontoplato.dev.root}/conf</additionalClasspathElement>
                         </additionalClasspathElements>
                     </configuration>
                 </plugin>

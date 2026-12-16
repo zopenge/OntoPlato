@@ -55,22 +55,25 @@ export function startDevJava(
     throw new Error(
       `PROMPT_LANG must be one of ${app.supportedPromptLangs.join(", ")}`,
     );
+  const native = process.platform === "win32" && inherited.ONTOPLATO_WIN10_DEV === "1";
+  const data = native ? join(app.repoRoot, "data/win10") : app.repoRoot;
+  const devRoot = native ? join(data, "java") : join(appDir, ".dev");
   const envFile = join(app.repoRoot, ".env");
-  if (!existsSync(envFile))
+  if (!native && !existsSync(envFile))
     throw new Error(
       `Missing ${envFile}: copy the product root .env.example first`,
     );
-  const vars = readDotEnv(readFileSync(envFile, "utf8"));
+  const vars = native ? {} : readDotEnv(readFileSync(envFile, "utf8"));
 
   // The staging directory is rebuilt every time; .dev is only synced into, never cleared.
-  const staging = join(app.repoRoot, ".build", "dev", "data-engine");
+  const staging = native ? join(data, "java-defaults") : join(app.repoRoot, ".build", "dev", "data-engine");
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
   stageResources(app, staging, lang);
-  mkdirSync(join(appDir, ".dev"), { recursive: true });
+  mkdirSync(devRoot, { recursive: true });
 
   const env = ensureRuntimeCredentials(
-    app.repoRoot,
+    data,
     mergeEnvironment(inherited, vars),
   );
   env.AGENT_RUNTIME_URL ||= "http://127.0.0.1:3001";
@@ -92,7 +95,8 @@ export function startDevJava(
     "-am",
     ...profiles.map((profile) => `-P${profile}`),
     "spring-boot:run",
-    `-Dspring-boot.run.additional-classpath-elements=${join(appDir, ".dev", "conf")}`,
+    ...(native ? [`-Dontoplato.dev.root=${devRoot}`] : []),
+    `-Dspring-boot.run.additional-classpath-elements=${join(devRoot, "conf")}`,
     ...userArgs,
   ];
   const invocation = mavenInvocation(wrapper, args);

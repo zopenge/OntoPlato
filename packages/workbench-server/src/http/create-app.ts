@@ -315,7 +315,8 @@ export async function startWorkbench(
   startArtifactCleanupScheduler();
   startAssistantReconciliation();
   logger.info(tApp("foundation.log.boot.cleanupStarted"));
-  const server = app.listen(port, () => {
+  const host = process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1" ? "127.0.0.1" : undefined;
+  const server = app.listen({ port, host }, () => {
     logger.info(`Server running on http://localhost:${port}`);
     try {
       const pgUrl = new URL(config.postgres.connectionString);

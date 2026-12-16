@@ -504,7 +504,20 @@ async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for received in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(received, stop.set)
+        if sys.platform == "win32":
+            signal.signal(received, lambda *_: loop.call_soon_threadsafe(stop.set))
+        else:
+            loop.add_signal_handler(received, stop.set)
+    if sys.platform == "win32":
+        # Windows cannot deliver POSIX signals on a source reload. The parent owns stdin.
+        import threading
+
+        def disconnected():
+            sys.stdin.buffer.read()
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(stop.set)
+
+        threading.Thread(target=disconnected, daemon=True).start()
     await stop.wait()
     for server in servers:
         await server.shutdown()
