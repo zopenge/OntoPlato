@@ -107,7 +107,8 @@ test("Codex installed as an npm shim is detected on PATH and by explicit path", 
   const { loadWin10Config, checkWin10Tools } = await import("./dev-win10.mjs");
   const root = checkout(t);
   const shim = join(root, "codex.cmd");
-  writeFileSync(shim, '@echo off\r\nif not "%~1"=="--version" exit /b 1\r\necho codex-cli 1.2.3\r\n');
+  const version = '@echo off\r\nif "%~1"=="--version" (echo codex-cli 1.2.3 & exit /b 0)\r\n';
+  writeFileSync(shim, version + 'if "%~1 %~2"=="app-server --help" echo --stdio --strict-config\r\n');
   const originalPath = process.env.PATH;
   t.after(() => { process.env.PATH = originalPath; });
   process.env.PATH = root;
@@ -125,6 +126,8 @@ test("Codex installed as an npm shim is detected on PATH and by explicit path", 
     assert.ok(result.found.some(line => line.includes("codex-cli 1.2.3") && line.includes(shim)),
       result.errors.find(line => line.includes("CODEX_EXE")));
   }
+  writeFileSync(shim, version + 'echo --listen stdio://\r\n');
+  assert.ok(check({ CODEX_EXE: shim }).errors.some(line => line.includes("CODEX_EXE") && line.includes("--stdio")));
 });
 
 test("PI preflight requires the SDK bundle loaded by the runtime adapter", async t => {

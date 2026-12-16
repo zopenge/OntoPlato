@@ -164,8 +164,8 @@ export async function runStack(config, command, debug) {
     signal.throwIfAborted();
     state = "building skills, SDK and panels";
     console.log(`[win10] ${state}`);
-    buildWorkbenchSkills(config.root);
-    buildWorkbenchPanels(config.root);
+    buildWorkbenchSkills(config.root, config.tools);
+    buildWorkbenchPanels(config.root, config.tools);
     signal.throwIfAborted();
     await managePostgres(config, "up");
     if (!existing) shutdown.push(() => managePostgres(config, "down"));

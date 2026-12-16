@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -40,6 +40,32 @@ test("service credentials persist in the native data root and callbacks follow t
 });
 
 const python = process.platform === "win32" && process.env.WIN10_TEST_PYTHON;
+test("Windows build preparation uses the selected Node and pnpm even outside PATH", { skip: process.platform !== "win32" }, async t => {
+  const { buildWorkbenchPanels, buildWorkbenchSkills } = await import("./dev-command.mjs");
+  const root = mkdtempSync(join(tmpdir(), "win10 tools & 空格-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const node = join(root, "node.exe"), pnpm = join(root, "custom.cmd");
+  copyFileSync(process.execPath, node);
+  const skills = join(root, "packages/skill-scripts");
+  mkdirSync(skills, { recursive: true });
+  writeFileSync(join(skills, "build.mjs"), 'import fs from "node:fs"; fs.writeFileSync("selected.txt", process.execPath);');
+  buildWorkbenchSkills(root, { node });
+  assert.equal(readFileSync(join(root, "selected.txt"), "utf8"), node);
+  const app = join(root, "apps/workbench");
+  const sdk = join(app, "node_modules/@ontomato/apps-sdk");
+  mkdirSync(sdk, { recursive: true });
+  writeFileSync(join(root, "package.json"), '{"name":"fixture"}');
+  writeFileSync(join(app, "package.json"), "{}");
+  writeFileSync(join(sdk, "build.mjs"), 'import fs from "node:fs"; fs.writeFileSync("sdk.txt", process.execPath);');
+  const tsx = join(app, "node_modules/tsx");
+  mkdirSync(tsx);
+  writeFileSync(join(tsx, "esm.js"), "");
+  writeFileSync(pnpm, "@echo off\r\necho %* > invocation.txt\r\necho []\r\n");
+  assert.throws(() => buildWorkbenchPanels(root, { node, pnpm }), /Command failed/);
+  assert.equal(readFileSync(join(app, "sdk.txt"), "utf8"), node);
+  assert.match(readFileSync(join(root, "invocation.txt"), "utf8"), /list.*--json/);
+});
+
 test("the runtime preload cannot import a database or model from the app's .env", { skip: process.platform !== "win32" }, async t => {
   const { serviceEnvironment, services } = await import("./dev-win10-stack.mjs");
   const root = mkdtempSync(join(tmpdir(), "native-env-"));

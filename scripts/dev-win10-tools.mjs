@@ -128,7 +128,12 @@ export function checkWin10Tools(config) {
   check("Codex", "Set CODEX_EXE to codex.exe or codex.cmd", () => {
     const file = tools.codex;
     if (!file) throw new Error("Codex CLI not found on PATH");
-    return version("codex", file);
+    const info = version("codex", file);
+    const help = run(file, ["app-server", "--help"]);
+    for (const flag of ["--stdio", "--strict-config"]) {
+      if (!help.split(/\s+/).includes(flag)) throw new Error(`${info} lacks app-server ${flag}; use Codex 0.171.0`);
+    }
+    return info;
   });
   check("Maven wrapper", "Restore the repository Maven wrapper", () => {
     requireFile(join(root, ".mvn/wrapper/maven-wrapper.properties"));

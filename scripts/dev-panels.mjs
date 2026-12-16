@@ -5,8 +5,8 @@ import { pnpmInvocation } from "./pnpm-invocation.mjs";
 import { javaBuiltinApplications, prepareBuiltinPanels } from "./workbench/builtin-panels.mjs";
 
 /** Use the selected workspace's members and the same validation as the image stager. */
-export async function prepareDevelopmentPanels(root) {
-  const { command, args, verbatim } = pnpmInvocation(["-r", "list", "--depth", "-1", "--json"]);
+export async function prepareDevelopmentPanels(root, pnpm) {
+  const { command, args, verbatim } = pnpmInvocation(["-r", "list", "--depth", "-1", "--json"], pnpm);
   const members = JSON.parse(execFileSync(command, args, {
     windowsVerbatimArguments: verbatim,
     cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
@@ -19,6 +19,6 @@ export async function prepareDevelopmentPanels(root) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { await prepareDevelopmentPanels(resolve(process.argv[2])); }
+  try { await prepareDevelopmentPanels(resolve(process.argv[2]), process.argv[3]); }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
