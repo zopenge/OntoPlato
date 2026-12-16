@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { pnpmInvocation } from "./pnpm-invocation.mjs";
+import { batchInvocation } from "./batch-invocation.mjs";
 
 const versions = {
   node: [/^v(\d+)\./m, major => major >= 24, "Node.js 24+"],
@@ -41,8 +41,8 @@ export function checkPgvector(bin) {
   return version;
 }
 
-function run(file, args, batch = false) {
-  const invocation = batch ? pnpmInvocation(args, file) : { command: file, args };
+function run(file, args) {
+  const invocation = /\.(cmd|bat)$/i.test(file) ? batchInvocation(file, args) : { command: file, args };
   const result = spawnSync(invocation.command, invocation.args, {
     windowsVerbatimArguments: invocation.verbatim, windowsHide: true, timeout: 10000,
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
@@ -57,7 +57,8 @@ export function checkWin10Tools({ root, tools }) {
   const found = [], errors = [];
   const path = (process.env.PATH || "").split(delimiter).filter(Boolean);
   const programFiles = process.env.ProgramFiles || "C:/Program Files";
-  const fromPath = name => path.map(dir => join(dir.replace(/^"|"$/g, ""), name)).find(isFile);
+  const fromPath = (...names) => path.flatMap(dir =>
+    names.map(name => join(dir.replace(/^"|"$/g, ""), name))).find(isFile);
   function check(label, repair, probe) {
     try {
       found.push(`${label}: ${probe()}`);
@@ -67,7 +68,7 @@ export function checkWin10Tools({ root, tools }) {
   }
   function version(name, file, args = ["--version"]) {
     requireFile(file);
-    const output = run(file, args, name === "pnpm");
+    const output = run(file, args);
     return `${validateVersion(name, output)} (${file})`;
   }
   check("Node.js", "Set NODE_EXE to node.exe", () => version("node", tools.node || process.execPath));
@@ -104,8 +105,11 @@ export function checkWin10Tools({ root, tools }) {
     ].join("\n")]);
     return info;
   });
-  check("Codex", "Set CODEX_EXE to the Codex CLI", () =>
-    version("codex", tools.codex || fromPath("codex.exe") || "codex.exe"));
+  check("Codex", "Set CODEX_EXE to codex.exe or codex.cmd", () => {
+    const file = tools.codex || fromPath("codex.exe", "codex.cmd", "codex.bat");
+    if (!file) throw new Error("Codex CLI not found on PATH");
+    return version("codex", file);
+  });
   check("Maven wrapper", "Restore the repository Maven wrapper", () => {
     requireFile(join(root, ".mvn/wrapper/maven-wrapper.properties"));
     return requireFile(join(root, "mvnw.cmd"));

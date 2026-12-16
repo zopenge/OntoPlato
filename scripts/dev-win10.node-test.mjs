@@ -103,6 +103,30 @@ test("missing explicit installations report all repair keys without falling back
   assert.equal(existsSync(join(root, "data")), false);
 });
 
+test("Codex installed as an npm shim is detected on PATH and by explicit path", { skip: !windows }, async t => {
+  const { loadWin10Config, checkWin10Tools } = await import("./dev-win10.mjs");
+  const root = checkout(t);
+  const shim = join(root, "codex.cmd");
+  writeFileSync(shim, '@echo off\r\nif not "%~1"=="--version" exit /b 1\r\necho codex-cli 1.2.3\r\n');
+  const originalPath = process.env.PATH;
+  t.after(() => { process.env.PATH = originalPath; });
+  process.env.PATH = root;
+  const overrides = {
+    WIN10_JAVA_HOME: "absent", PG_BIN: "absent", PNPM_EXE: "absent",
+    AGENT_RUNTIME_PYTHON: "absent", GIT_BASH: "absent", NODE_EXE: "absent",
+  };
+  const check = settings => checkWin10Tools(loadWin10Config(root, { ...overrides, ...settings }));
+  const detected = check({});
+  const invalid = check({ CODEX_EXE: "missing.cmd" });
+  assert.ok(invalid.errors.some(line => line.includes("CODEX_EXE") && line.includes("missing.cmd")));
+  process.env.PATH = "";
+  const configured = check({ CODEX_EXE: shim });
+  for (const result of [detected, configured]) {
+    assert.ok(result.found.some(line => line.includes("codex-cli 1.2.3") && line.includes(shim)),
+      result.errors.find(line => line.includes("CODEX_EXE")));
+  }
+});
+
 test("PI preflight requires the SDK bundle loaded by the runtime adapter", async t => {
   const { loadWin10Config, checkWin10Tools } = await import("./dev-win10.mjs");
   const root = checkout(t);

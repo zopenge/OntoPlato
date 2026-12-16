@@ -40,7 +40,7 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 在 Windows 10 x64 的仓库根目录运行 `pnpm dev:win10 check`，检查工具和本机端口。预检只读取安装信息并短暂绑定回环端口，不启动服务或初始化数据库。
 
 1. 准备 Node.js 24+、pnpm 9+、Git for Windows（含 Git Bash）、JDK 21、PostgreSQL 17（含 pgvector）、Python 3.10（含 `litellm`、`uvicorn`、`starlette`、`httpx`）和 Codex CLI。执行 `pnpm install --frozen-lockfile` 安装工作区依赖（含 PI）。预检也会检查仓库内的 Maven Wrapper 文件。
-2. 如需指定工具位置或端口，复制 `.env.win10.example` 为 `.env.win10`，按模板填写。相对路径从仓库根目录解析。进程环境变量优先于 `.env.win10`，预检不读取 `.env`。可用 `WIN10_JAVA_HOME` 覆盖 `JAVA_HOME`，用 `PG_BIN` 指定 PostgreSQL 的 `bin` 目录。Python 优先使用 `AGENT_RUNTIME_PYTHON`，其次是 `data/gateway-venv/Scripts/python.exe`，最后查找 `PATH`。
+2. 如需指定工具位置或端口，复制 `.env.win10.example` 为 `.env.win10`，按模板填写。相对路径从仓库根目录解析。进程环境变量优先于 `.env.win10`，预检不读取 `.env`。可用 `WIN10_JAVA_HOME` 覆盖 `JAVA_HOME`，用 `PG_BIN` 指定 PostgreSQL 的 `bin` 目录。Python 优先使用 `AGENT_RUNTIME_PYTHON`，其次是 `data/gateway-venv/Scripts/python.exe`，最后查找 `PATH`。预检从 `PATH` 查找 `codex.exe`、`codex.cmd` 或 `codex.bat`；如需指定 npm 安装的入口，可将 `CODEX_EXE` 设为 `codex.cmd` 的路径。
 3. 运行 `pnpm dev:win10 check --debug` 可追加检查三个调试端口。成功时退出码为 `0`。如遇 `[error]`，按提示补齐依赖、修正路径或更改被占用的端口后重试。删除 `.env.win10` 可撤销文件覆盖。
 
 ## 本地开发（Java 数据引擎）
