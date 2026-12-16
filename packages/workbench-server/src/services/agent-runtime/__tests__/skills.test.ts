@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { platformSkillRef } from "@ontomato/contracts/agent-runtime-skills";
 import { publishSkill } from "../skills";
@@ -12,6 +14,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "win32")("finishes startup skill registration if Runtime reloads during publication", async () => {
+  const { registerAssistantSkills } = await import("../../assistant/skills");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reload-skill-"));
+  tempDirs.push(dir);
+  const name = "local-echo";
+  fs.mkdirSync(path.join(dir, name));
+  fs.writeFileSync(path.join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: Echo\n---\n# Echo\n`);
+  vi.stubEnv("ONTOMATO_SKILLS_DIR", dir);
+  vi.stubEnv("AGENT_RUNTIME_SERVICE_TOKEN", "runtime-token");
+  vi.stubEnv("ONTOPLATO_WIN10_DEV", "1");
+  let interrupted = false;
+  const published = new Set<string>();
+  const runtime = createServer(async (request, response) => {
+    if (!interrupted) {
+      interrupted = true;
+      request.socket.destroy();
+      return;
+    }
+    let data = "";
+    for await (const chunk of request) data += chunk;
+    const { skill } = JSON.parse(data);
+    published.add(skill.name);
+    response.end(JSON.stringify({ skill, digest: "b".repeat(64), description: "Echo" }));
+  });
+  runtime.listen(0, "127.0.0.1");
+  await once(runtime, "listening");
+  try {
+    const address = runtime.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+    vi.stubEnv("AGENT_RUNTIME_URL", `http://127.0.0.1:${address.port}`);
+    await registerAssistantSkills();
+    expect([...published]).toEqual([name]);
+  } finally {
+    runtime.close();
   }
 });
 

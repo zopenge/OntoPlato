@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { configuredAssistantSkills } from "./skill-selection";
 import type { AgentSkillShortcut } from "@ontomato/contracts/agent-host";
 import {
@@ -160,6 +161,7 @@ function assistantSkillOption(entry: SkillEntry, locale?: string): AssistantSkil
 
 /** Startup registration: scan `skills/{zh,en}` (or a flat skills root) and publish every built-in platform skill. */
 export async function registerAssistantSkills() {
+  const native = process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1";
   const root = skillsRoot();
   const localeDirs = ["zh", "en"]
     .map((lang) => path.join(root, lang))
@@ -167,7 +169,19 @@ export async function registerAssistantSkills() {
   const scanRoots = localeDirs.length ? localeDirs : [root];
   for (const dir of scanRoots) {
     for (const skill of await new SkillScanner(dir, true).scan()) {
-      await publishSkill(skill.path, platformSkillRef(skill.id));
+      // A shared source edit can restart Runtime even after its startup health check.
+      // Only retry this content-addressed registration, never arbitrary runtime requests.
+      const deadline = Date.now() + 60000;
+      for (;;) {
+        try {
+          await publishSkill(skill.path, platformSkillRef(skill.id));
+          break;
+        } catch (error) {
+          if (!native || !(error instanceof HttpError) || error.status !== 503 ||
+              error.code !== "DEPENDENCY_UNAVAILABLE" || Date.now() >= deadline) throw error;
+          await delay(500);
+        }
+      }
     }
   }
 }

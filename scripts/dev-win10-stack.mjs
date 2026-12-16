@@ -31,11 +31,13 @@ export function serviceEnvironment(config) {
 }
 
 export function services({ root, ports, env, model }, debug) {
-  const watched = (app, port, entry = "index.ts") => ({
+  // tsx tracks imported workspace sources without reloading on node_modules file events.
+  const watched = (app, port) => ({
     name: app, cwd: join(root, "apps", app),
-    args: ["--watch", "--watch-preserve-output", ...(debug ? [`--inspect=${host}:${port}`] : []),
-      ...(app === "workbench" ? ["--import", pathToFileURL(join(root, "scripts/dev-win10-runtime-ready.mjs")).href] : []),
-      "--import", "tsx", join(root, "apps", app, "src", entry)],
+    args: [join(root, "apps", app, "node_modules/tsx/dist/cli.mjs"), "watch", "--clear-screen=false",
+      ...(debug ? [`--inspect=${host}:${port}`] : []),
+      ...(app === "workbench" ? [`--import=${pathToFileURL(join(root, "scripts/dev-win10-runtime-ready.mjs")).href}`] : []),
+      join(root, "apps", app, "src/index.ts")],
   });
   return [
     {

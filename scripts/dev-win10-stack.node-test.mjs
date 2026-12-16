@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -95,6 +95,50 @@ test("Workbench waits for a concurrently reloading runtime before registering sk
   await waitForNativeRuntime(`http://127.0.0.1:${runtime.address().port}`);
   assert.equal(attempts, 2);
 });
+
+test("native source watch ignores installed dependencies but reloads shared TypeScript", { skip: !python, timeout: 20000 }, async t => {
+  const { services } = await import("./dev-win10-stack.mjs");
+  const root = mkdtempSync(join(tmpdir(), "watch 服务-"));
+  const runtime = services(loadWin10Config(root, {}), false)[1];
+  const modules = join(runtime.cwd, "node_modules");
+  const shared = join(root, "shared.ts");
+  const dependency = join(modules, "installed.mjs");
+  mkdirSync(modules, { recursive: true });
+  mkdirSync(join(runtime.cwd, "src"));
+  symlinkSync(join(import.meta.dirname, "../apps/agent-runtime/node_modules/tsx"), join(modules, "tsx"), "junction");
+  writeFileSync(join(root, "package.json"), '{"type":"module"}');
+  writeFileSync(dependency, "export default 1;");
+  writeFileSync(shared, "export const message: string = 'before';");
+  writeFileSync(join(runtime.cwd, "src/index.ts"), `
+    import value from '../node_modules/installed.mjs';
+    import { message } from '../../../shared.ts';
+    console.log('started', value, message);
+    setTimeout(() => console.log('stable', value, message), 1250);
+    setInterval(() => {}, 10000);
+  `);
+  const child = spawn(python, [join(import.meta.dirname, "dev-win10-job.py"), process.execPath, ...runtime.args], {
+    cwd: runtime.cwd, windowsHide: true, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.stdin.end();
+    await closed;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  async function nextMessage() {
+    for (;;) {
+      const { value, done } = await lines.next();
+      if (done || /^(started|stable) /.test(value)) return value;
+    }
+  }
+  assert.equal(await nextMessage(), "started 1 before");
+  writeFileSync(dependency, "export default 2;");
+  assert.equal(await nextMessage(), "stable 1 before");
+  writeFileSync(shared, "export const message: string = 'after';");
+  assert.equal(await nextMessage(), "started 2 after");
+});
+
 test("the Windows job reports a failed service's exit code with its control pipe still open", { skip: !python, timeout: 15000 }, async t => {
   const child = spawn(python, [join(import.meta.dirname, "dev-win10-job.py"), process.execPath, "-e", "process.exit(17)"], {
     windowsHide: true,
