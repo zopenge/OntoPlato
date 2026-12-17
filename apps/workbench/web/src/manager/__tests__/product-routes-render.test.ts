@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ElMessage } from "element-plus";
 import { productCatalogFixture, matchProductPanelApi } from "./catalog-fixture";
-import type { App } from "vue";
+import { nextTick, type App } from "vue";
 import { AGENT_DEFINITION } from "@ontomato/contracts/platform-object-identifiers";
 import { productPanelReadRequestSchema } from "@ontomato/contracts/panel-host";
 import { registeredContent } from "../../../../../../packages/platform-web/src/__tests__/builtin-panel-fixture";
@@ -163,10 +163,9 @@ const ALL_CODES = [
 const DATA_AGENT_ROOT = "/applications/app-data-agent-workbench";
 
 const settle = async () => {
-  for (let index = 0; index < 12; index += 1) {
-    await vi.dynamicImportSettled();
-    await new Promise((resolve) => setTimeout(resolve));
-  }
+  // Vitest drains nested imports, then Vue flushes the resulting DOM updates.
+  await vi.dynamicImportSettled();
+  await nextTick();
 };
 
 /**
@@ -230,6 +229,7 @@ afterEach(async () => {
   // 结束时显式关掉全部消息，并等离场在环境存活期间跑完。
   ElMessage.closeAll();
   await settle();
+  await vi.waitFor(() => expect(document.querySelector(".el-message")).toBeNull());
   vi.mocked(window.location.replace).mockRestore();
   vi.mocked(window.location.reload).mockRestore();
   vi.unstubAllGlobals();

@@ -73,9 +73,9 @@ Windows 原生工作台通过同源 `/apps/` 路径访问本机连接应用。�
 
 1. 在工作台仓库根目录停止当前开发栈，编辑 `.env.win10`。将 `domain-id` 替换为实际数据域 ID；已有其他域时，将本域合并到同一个 JSON 对象中。
 
-```dotenv
-ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
-```
+   ```dotenv
+   ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
+   ```
 
 2. 运行 `pnpm dev:win10`，记录 `[win10] ready` 输出的工作台 URL。Windows 栈会把允许列表传给本机 Vite 代理；数据引擎仍负责入口权限和认证用户身份。不要提交 `.env.win10`。
 3. 在工作台仓库根目录打开另一个 PowerShell 终端，输入包含 `deploy` 和 `dist` 的服务版解压目录。以下命令会创建场景目录并在前台启动 TwinCore Editor。
@@ -136,6 +136,14 @@ Windows 原生开发环境中的 PI 和 Codex 共用域模型配置，均使用 
 1. 首次运行 `pnpm dev:win10 db up` 时，脚本初始化 `data/win10/postgres`，将随机密码保存在本地 `data/win10/postgres.password`，并在工作台库 `POSTGRES_DB`（默认 `ontoplato`）和数据引擎库 `DATA_ENGINE_DB`（默认 `ontoplato_engine`）中启用并验证 `vector`。两个库名必须不同。请在初始化前选定 `POSTGRES_USER`（默认 `ontoplato`），并保留密码文件。
 2. 用 `pnpm dev:win10 db status` 确认状态为 `running`。重复执行 `db up` 会复用当前实例。启动失败时查看 `data/win10/postgres.log`。数据库运行时，`pnpm dev:win10 check` 会报告数据库端口已占用。
 3. 用 `pnpm dev:win10 db down` 停止实例并保留数据。更改端口前，先用原配置停库。脚本拒绝接管其他工作区的实例、未标记的数据目录和目录联接。
+
+## Windows 平台全量测试
+
+安装工作区依赖后，在仓库根目录运行 `pnpm test`。Windows 默认入口先构建一次技能脚本，执行 contracts 和面板编写参考校验，再以共享 worker 预算调度全部工作区测试目标，其中包括 Workbench 的两个测试脚本。各目标保留独立的包工作目录，并将日志写入终端输出的 `.build/windows-tests-*` 目录。构建或 contracts 校验失败时不会启动后续测试，任一测试失败都会使整个命令失败。
+
+Windows 调度器保留文件隔离和现有时区测试的 fork 进程。路由测试等待动态导入、Vue DOM 更新，并在清理时等待消息消失。每次命令都会实际执行全部测试。
+
+如需固定每个包的 worker 数，运行 `node scripts/ci-node-tests.mjs all --workers=2`。也可以继续使用各包命令及 CI 阶段、分片参数。非 Windows 根目录命令沿用原有的包串行调度。平台全量测试与 `pnpm test:scripts`、Java 测试及模型或浏览器验收分别执行。默认本地测试不配置数据库测试 URL，原有依赖数据库的条件跳过仍按条件生效。
 
 ## 本地开发（Java 数据引擎）
 

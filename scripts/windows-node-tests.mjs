@@ -8,6 +8,12 @@ import { catchAllPackageExclusions, CONTRACTS_PACKAGE, PREBUILD_PACKAGE, WEB_TES
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const forkedPackages = new Set(["@ontomato/workbench-server", "@ontomato/platform-web"]);
+const packageWorkers = new Map([
+  ["@ontomato/workbench-server", 4],
+  ["@ontomato/platform-web", 4],
+  ["@ontomato/agent-shell-ui", 3],
+  ["@ontomato/agent-runtime", 2],
+]);
 
 function pnpmJob(id, cwd, args, options = {}) {
   const { command, args: parameters, verbatim } = pnpmInvocation(args);
@@ -28,7 +34,7 @@ export async function workspaceTestJobs(root = repository) {
     for (const script of ["test", "test:web"]) {
       if (!scripts[script] || excluded.has(pkg.name)) continue;
       const web = pkg.name === WEB_TEST_PACKAGE && script === "test:web";
-      const workers = web ? 10 : pkg.name === "@ontomato/workbench-server" ? 5 : pkg.name === "@ontomato/platform-web" ? 4 : 2;
+      const workers = web ? 8 : packageWorkers.get(pkg.name) ?? 2;
       jobs.push(pnpmJob(`${pkg.name}:${script}`, pkg.path, ["run", script], {
         workers, vitest: /\bvitest\s+run\b/.test(scripts[script]),
         forked: forkedPackages.has(pkg.name), resource: pkg.path,
@@ -109,7 +115,7 @@ export async function runJobs(jobs, { budget = availableParallelism(), signal, o
   } finally { signal?.removeEventListener("abort", abort); }
 }
 
-export async function runWindowsTests({ root = repository, budget = Math.min(20, availableParallelism()), signal, output, prebuild, jobs, logDirectory } = {}) {
+export async function runWindowsTests({ root = repository, budget = availableParallelism(), signal, output, prebuild, contracts, jobs, logDirectory } = {}) {
   if (!logDirectory) {
     mkdirSync(join(root, ".build"), { recursive: true });
     logDirectory = mkdtempSync(join(root, ".build", "windows-tests-"));
@@ -117,10 +123,13 @@ export async function runWindowsTests({ root = repository, budget = Math.min(20,
   const options = { budget, signal, output, logDirectory };
   const build = await runJobs([prebuild ?? pnpmJob(`${PREBUILD_PACKAGE}:build`, root, ["--filter", PREBUILD_PACKAGE, "build"])], options);
   if (build || signal?.aborted) return build || 130;
-  const consumers = jobs ?? [
-    pnpmJob(`${CONTRACTS_PACKAGE}:test`, root, ["--filter", CONTRACTS_PACKAGE, "test"]),
-    ...await workspaceTestJobs(root),
-  ];
+  // node:test creates its own process pool, so finish it before allocating Vitest workers.
+  const contractJob = contracts ?? (jobs === undefined ? pnpmJob(`${CONTRACTS_PACKAGE}:test`, root, ["--filter", CONTRACTS_PACKAGE, "test"]) : undefined);
+  if (contractJob) {
+    const status = await runJobs([contractJob], options);
+    if (status || signal?.aborted) return status || 130;
+  }
+  const consumers = jobs ?? await workspaceTestJobs(root);
   (output ?? (text => process.stdout.write(text)))(`[tests] budget ${budget}, logs ${logDirectory}\n`);
   return runJobs(consumers, options);
 }

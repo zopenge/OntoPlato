@@ -16,6 +16,10 @@ The selected approach is staged optimization. Scheduling alone is smaller but le
 
 ## Acceptance
 
+### Accepted timing update
+
+On 2026-12-17, after the successful 223.145 s and 228.526 s full runs were reported, the user accepted the current duration and requested commit and push. The original 180 s target remains the recorded optimization goal. Completion uses the accepted measured duration and the unchanged coverage and execution requirements. Further timing experiments and the two sub-180 s runs are no longer required.
+
 Compare discovered files and per-target results to the original suite, including contracts, all 15 workspace Vitest packages and Workbench Web. The Windows reference is 346 contract passes and 760 unique Vitest files with 5,290 passes and 18 conditional skips. Preserve the observed Praxis selection and run without a configured database URL, as in the reference; never point these tests at the development database. Account for any added tests and every difference; no new exclusions, missing targets, duplicate execution or added skips. Test failure propagation independently of the timed success runs.
 
-Time two consecutive standalone `pnpm test` invocations on this machine, with no special preparation or result reuse. Report each time separately and the slower time; both must complete successfully in at most 180 seconds. Include failures and any budget miss in the report. A timeout is never a passing result. Keep existing development instances and data intact.
+The original timing gate required two consecutive standalone `pnpm test` invocations, each successful within 180 seconds, with no special preparation or result reuse. The accepted timing update above supersedes that gate. Record the final successful full invocation and preserve every earlier failure and budget miss. A timeout is never a passing result. Keep existing development instances and data intact.

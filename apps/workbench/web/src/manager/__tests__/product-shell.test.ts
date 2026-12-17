@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ElMessage } from "element-plus";
 import { productCatalogFixture, matchProductPanelApi } from "./catalog-fixture";
-import { defineComponent, h } from "vue";
+import { defineComponent, h, nextTick } from "vue";
 
 // 重的 Manager 页面（图谱库、Markdown）用替身；路由、布局、目录页与请求都是真代码。
 vi.hoisted(() => { window.__APP_CONFIG__ = { API_BASE: "/wenshu/api" }; });
@@ -131,11 +131,9 @@ function start(url: string) {
 }
 
 const settle = async () => {
-  // 页面按需加载、权限读取是异步请求：多轮让出直到页面渲染完。
-  for (let i = 0; i < 12; i += 1) {
-    await vi.dynamicImportSettled();
-    await new Promise((resolve) => setTimeout(resolve));
-  }
+  // Vitest drains nested imports, then Vue flushes the resulting DOM updates.
+  await vi.dynamicImportSettled();
+  await nextTick();
 };
 const signIn = (user: Record<string, unknown> = { userId: "u1", userName: "Alice", domainId: "a" }) => {
   localStorage.setItem("data_agent_token", "tok");
@@ -165,6 +163,7 @@ afterEach(async () => {
   // 结束时显式关掉全部消息，并等离场在环境存活期间跑完。
   ElMessage.closeAll();
   await settle();
+  await vi.waitFor(() => expect(document.querySelector(".el-message")).toBeNull());
   vi.mocked(window.location.replace).mockRestore();
   vi.mocked(window.location.reload).mockRestore();
   vi.unstubAllGlobals();

@@ -83,6 +83,12 @@ test("a failed prebuild prevents all test consumers", async t => {
   assert.deepEqual(f.events().map(e => e.id), ["build", "build"]);
 });
 
+test("contracts finish before worker-limited consumers start", async t => {
+  const f = fixture(t);
+  assert.equal(await runner.runWindowsTests({ root: f.root, budget: 3, prebuild: f.job("build"), contracts: f.job("contracts"), jobs: [f.job("consumer")], output: () => {} }), 0);
+  assert.deepEqual(f.events().map(e => `${e.id}:${e.kind}`), ["build:start", "build:end", "contracts:start", "contracts:end", "consumer:start", "consumer:end"]);
+});
+
 test("the Windows CLI loads the scheduler and runs discovered consumers after the build", { skip: process.platform !== "win32" }, t => {
   const f = fixture(t);
   writeFileSync(join(f.root, "package.json"), JSON.stringify({ name: "ontoplato", type: "module" }));

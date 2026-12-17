@@ -73,9 +73,9 @@ The upstream service listens only on `127.0.0.1`. The Windows Workbench Vite pro
 
 1. Stop the current development stack and edit `.env.win10` at the Workbench repository root. Replace `domain-id` with the actual data domain ID. If other domains already exist, add this domain to the same JSON object.
 
-```dotenv
-ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
-```
+   ```dotenv
+   ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
+   ```
 
 2. Run `pnpm dev:win10` and note the Workbench URL printed after `[win10] ready`. The Windows stack passes the allowlist to the local Vite proxy; the data engine remains responsible for entry authorization and the authenticated user identity. Never commit `.env.win10`.
 3. Open a second PowerShell terminal at the Workbench repository root. Enter the extracted service directory containing `deploy` and `dist`. These commands create the scene directory and start TwinCore Editor in the foreground.
@@ -136,6 +136,14 @@ Run `pnpm dev:win10 db` commands from the repository root on Windows 10 x64 to m
 1. The first `pnpm dev:win10 db up` initializes `data/win10/postgres`, saves a random password locally in `data/win10/postgres.password`, and enables and verifies `vector` in the workbench database `POSTGRES_DB` (default `ontoplato`) and data engine database `DATA_ENGINE_DB` (default `ontoplato_engine`). The names must differ. Choose `POSTGRES_USER` (default `ontoplato`) before initialization and keep the password file.
 2. Run `pnpm dev:win10 db status` to confirm the state is `running`. Repeating `db up` reuses the running instance. If startup fails, check `data/win10/postgres.log`. While the server is running, `pnpm dev:win10 check` reports the database port as occupied.
 3. Run `pnpm dev:win10 db down` to stop the server and keep its data. Stop it with the original settings before changing ports. The script refuses to take over another checkout's instance, an unmarked data directory, or a directory junction.
+
+## Full platform tests on Windows
+
+Run `pnpm test` from the repository root with the installed workspace dependencies. On Windows, the default entry builds skill scripts once, runs contracts and the panel-authoring reference check, and then schedules every workspace test target with a shared worker budget. This includes both Workbench test scripts. Each target keeps its package working directory and writes a separate log under the printed `.build/windows-tests-*` directory. A failed build or contracts check prevents later tests from starting. Any failed test makes the command fail.
+
+The Windows scheduler retains file isolation and the existing timezone forks. Route tests wait for dynamic imports, Vue DOM updates, and message removal during cleanup. Every test runs on each invocation.
+
+For a fixed worker count per package, run `node scripts/ci-node-tests.mjs all --workers=2`. Individual package commands and CI phase and shard arguments remain available. Non-Windows root runs use the existing sequential package schedule. These platform tests are separate from `pnpm test:scripts`, Java tests, and model or browser acceptance checks. Leave database test URLs unset for the default local suite. Its existing database-dependent skips remain conditional.
 
 ## Local development (Java data engine)
 

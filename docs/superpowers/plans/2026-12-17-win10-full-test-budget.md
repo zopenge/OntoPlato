@@ -33,8 +33,8 @@
 **Interfaces:** Read `.build/soma-test-summary-final.json` and the logs it indexes. Produce `node .build/180s-check.mjs <run-log>` comparing sorted target, path, case and skip tuples with duplicates retained.
 
 - [x] Compare the same 14 Workbench Web files at 2 and 10 workers. Record wall time, collection time and all 128 results for each.
-- [ ] Make a missing or duplicated file fail the comparison: `assert.deepEqual(actual.sort(), reference.sort())`. Check 760 files, 5,290 Vitest passes, 18 conditional Praxis skips, 346 contracts passes and reference check success.
-- [ ] Time the existing build and tests. Record the first budget overrun or failure and leave original logs intact. Use no machine-wide changes.
+- [x] Make a missing or duplicated file fail the comparison: `assert.deepEqual(actual.sort(), reference.sort())`. Check 760 files, 5,290 Vitest passes, 18 conditional Praxis skips, 346 contracts passes and reference check success.
+- [x] Time the existing build and tests. Record the first budget overrun or failure and leave original logs intact. Use no machine-wide changes.
 
 ### Task 2: Schedule the Windows default
 
@@ -42,19 +42,21 @@
 
 **Interfaces:** `runNodeTestPhase(phase, { shard, workers })` selects the Windows default only for `all` without an explicit worker count. `runWindowsTests` uses existing pnpm invocation helpers, catch-all exclusions and workspace metadata. Job completion returns a numeric process status.
 
-- [ ] Write behavior tests against temporary workspace scripts: `assert.deepEqual(completed.sort(), ['new:test','workbench:test','workbench:test:web'])`, `assert.ok(peak <= budget)` with one and multiple workers, `assert.equal(buildFailure.consumers, 0)`, `assert.notEqual(failure.status, 0)`. Abort a running job and check its child is gone and a separate process is alive.
-- [ ] Run `node --test scripts/windows-node-tests.node-test.mjs` and establish the missing behavior.
-- [ ] Run a single prebuild before consumers. Overlap heavy targets and independent small jobs, using bounded worker counts, separate package working directories and run-owned disposable paths where needed. Retain per-target logs, propagate errors, drain children and scope cancellation to their process trees.
-- [ ] Run `node --test scripts/windows-node-tests.node-test.mjs scripts/workflow-guard.node-test.mjs` and verify failures, cancellation, discovery and CI coverage. Run timed `pnpm test` and compare the result to Task 1.
-- [ ] Commit only the runner and its tests after verification: `git commit -m "perf: bound concurrent Windows platform tests" -- package.json scripts/ci-node-tests.mjs scripts/windows-node-tests.mjs scripts/windows-node-tests.node-test.mjs`.
+- [x] Write behavior tests against temporary workspace scripts: `assert.deepEqual(completed.sort(), ['new:test','workbench:test','workbench:test:web'])`, `assert.ok(peak <= budget)` with one and multiple workers, `assert.equal(buildFailure.consumers, 0)`, `assert.notEqual(failure.status, 0)`. Abort a running job and check its child is gone and a separate process is alive.
+- [x] Run `node --test scripts/windows-node-tests.node-test.mjs` and establish the missing behavior.
+- [x] Run a single prebuild before consumers. Overlap heavy targets and independent small jobs, using bounded worker counts, separate package working directories and run-owned disposable paths where needed. Retain per-target logs, propagate errors, drain children and scope cancellation to their process trees.
+- [x] Run `node --test scripts/windows-node-tests.node-test.mjs scripts/workflow-guard.node-test.mjs` and verify failures, cancellation, discovery and CI coverage. Run timed `pnpm test` and compare the result to Task 1.
+- [x] Commit only the runner and its tests after verification: `git commit -m "perf: bound concurrent Windows platform tests" -- package.json scripts/ci-node-tests.mjs scripts/windows-node-tests.mjs scripts/windows-node-tests.node-test.mjs`.
 
 ### Task 3: Reduce measured overhead and accept the result
+
+The user accepted the measured duration on 2026-12-17 and requested commit and push. Apply the spec's accepted timing update when completing this task. Preserve the original timing evidence and complete final coverage verification and review.
 
 **Files:** As indicated by profiling, `scripts/vitest-defaults.ts`, `apps/workbench/web/vitest.config.ts`, `packages/platform-web/vitest.config.ts`, `apps/workbench/web/src/manager/__tests__/{product-shell,product-routes-render}.test.ts`. Document shipped options in `docs/{zh,en}/deployment/development.md`.
 
 **Interfaces:** Keep `vitestTimeouts(setupFiles?: string[])` and the package scripts' configuration contracts. Use `.build/180s-check.mjs` from Task 1.
 
-- [ ] If a run is over budget, compare the slow group's collection, environment and test costs. Test one candidate at a time on the same files. For dependency changes check `assert.equal(root.ElMessage, deep.ElMessage)` and real form, dialog and message behavior. For slow route waits check rendered content, errors and redirects under existing timeouts. Retain only demonstrated improvements.
-- [ ] Verify timezone files remain in their configured pools, all scope checks pass and no new skips occur. Run lint and type checks for changed scripts and configurations. Check translated documentation structure and `git diff --check`.
-- [ ] Time two consecutive standalone `pnpm test` commands in the installed checkout. Save logs separately. Require `assert.equal(status, 0)` and `assert.ok(elapsedMs <= 180000)` for each. Compare both against the coverage reference; report both times, the slower time, and any failures or misses.
-- [ ] Record evidence in `.build/win10-tests-180s.md` and commit only verified test optimizations and their paired documentation using `git commit -m "perf: reduce isolated test startup on Windows"` with explicit paths.
+- [x] If a run is over budget, compare the slow group's collection, environment and test costs. Test one candidate at a time on the same files. For dependency changes check `assert.equal(root.ElMessage, deep.ElMessage)` and real form, dialog and message behavior. For slow route waits check rendered content, errors and redirects under existing timeouts. Retain only demonstrated improvements.
+- [x] Verify timezone files remain in their configured pools, all scope checks pass and no new skips occur. Run lint and type checks for changed scripts and configurations. Check translated documentation structure and `git diff --check`.
+- [x] Apply the user's accepted timing update in place of the original two-run 180-second gate. Record the final full command's status, elapsed time and coverage. The final invocation passed in 246.797 seconds with all original coverage preserved. Earlier successful trials took 222.928, 255.303, 223.145, 228.526 and 226.851 seconds, all above the original goal. The baseline and first scheduler invocation failed and remain recorded locally.
+- [x] Record evidence in `.build/win10-tests-180s.md` and commit only verified test optimizations and their paired documentation using `git commit -m "perf: reduce isolated test startup on Windows"` with explicit paths.
