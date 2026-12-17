@@ -5,18 +5,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pnpmInvocation } from "./pnpm-invocation.mjs";
 
-export const PREBUILD_PACKAGE = "@ontomato/skill-scripts";
-export const CONTRACTS_PACKAGE = "@ontomato/contracts";
-export const ROOT_PACKAGE = "ontoplato";
-/** Packages whose `test` script runs under `pnpm test:scripts` (node:test) rather than Vitest. */
-export const SCRIPT_TEST_ONLY_PACKAGES = ["@ontomato/apps-sdk"];
-/** Heavy workspace packages run as dedicated CI shards. */
-export const DEDICATED_TEST_PACKAGES = [
-  "@ontomato/workbench-server",
-  "@ontomato/platform-web",
-];
-export const WEB_TEST_PACKAGE = "@ontomato/workbench";
-export const WEB_TEST_SHARDS = 2;
+import { PREBUILD_PACKAGE, CONTRACTS_PACKAGE, DEDICATED_TEST_PACKAGES, WEB_TEST_PACKAGE, WEB_TEST_SHARDS, catchAllPackageExclusions } from "./node-test-packages.mjs";
+export * from "./node-test-packages.mjs";
 
 export function ciNodeTestMatrix() {
   const entries = [
@@ -36,16 +26,6 @@ export function ciNodeTestMatrix() {
   return entries;
 }
 
-/** Exclusions for the catch-all workspace package sweep (so no package is run twice). */
-export function catchAllPackageExclusions(includeDedicated = true) {
-  return [
-    ROOT_PACKAGE,
-    CONTRACTS_PACKAGE,
-    ...SCRIPT_TEST_ONLY_PACKAGES,
-    ...(includeDedicated ? DEDICATED_TEST_PACKAGES : []),
-  ];
-}
-
 function runPnpm(options) {
   const { command, args, verbatim } = pnpmInvocation(options);
   const result = spawnSync(command, args, { stdio: "inherit", windowsVerbatimArguments: verbatim });
@@ -57,7 +37,17 @@ function workerFlags(workers) {
   return ["--minWorkers=1", `--maxWorkers=${workers}`];
 }
 
-export function runNodeTestPhase(phase, { shard = "", workers = 2 } = {}) {
+export async function runNodeTestPhase(phase, { shard = "", workers } = {}) {
+  if (phase === "all" && workers === undefined && process.platform === "win32") {
+    const { runWindowsTests } = await import("./windows-node-tests.mjs");
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    process.once("SIGINT", abort);
+    process.once("SIGTERM", abort);
+    try { return await runWindowsTests({ signal: controller.signal }); }
+    finally { process.removeListener("SIGINT", abort); process.removeListener("SIGTERM", abort); }
+  }
+  workers ??= 2;
   runPnpm(["--filter", PREBUILD_PACKAGE, "build"]);
 
   if (phase === "all") {
@@ -110,7 +100,7 @@ if (isMain) {
   if (args.includes("--github-matrix")) {
     process.stdout.write(`${JSON.stringify({ include: ciNodeTestMatrix() })}\n`);
   } else {
-    let workers = 2;
+    let workers;
     const positional = [];
     for (const arg of args) {
       if (arg.startsWith("--workers=")) {
@@ -120,6 +110,6 @@ if (isMain) {
       }
     }
     const [phase = "all", shard = ""] = positional;
-    runNodeTestPhase(phase, { shard, workers });
+    process.exitCode = await runNodeTestPhase(phase, { shard, workers }) ?? 0;
   }
 }
