@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, searchForWorkspaceRoot } from "vite";
 import { entryRecoveryPlugin } from "@ontomato/platform-web/entry-recovery";
 import { workbenchBrowserPlugins } from "../node_modules/@ontomato/apps-sdk/workbench-web-plugins.mjs";
-import { nativeServer } from "./win10-proxy.mjs";
+import { nativeAppEntries, nativeServer } from "./win10-proxy.mjs";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 
@@ -13,7 +13,7 @@ export default defineConfig(({ command, mode }) => {
   const prefix = env.PUBLIC_BASE_PATH || "";
   return {
     base: command === "serve" ? `${prefix}/` : "./",
-    plugins: workbenchBrowserPlugins({ entryRecovery: entryRecoveryPlugin }),
+    plugins: workbenchBrowserPlugins({ entryRecovery: entryRecoveryPlugin, additional: native ? [nativeAppEntries(env)] : [] }),
     root: webRoot,
     // Keep a single Vue/UI runtime copy across workspace packages.
     resolve: {

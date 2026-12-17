@@ -63,6 +63,64 @@ Run `pnpm dev:win10` from the repository root on Windows 10 x64 to start Postgre
 5. Run `pnpm dev:win10 status` in a second terminal. Expect PostgreSQL to be `running` and all four services to be `ready`. `pnpm dev:win10 logs` shows the latest service logs from `data/win10/logs/`. On a port conflict, change the reported setting in `.env.win10` to avoid stopping other instances. If startup fails, check the corresponding log and `pnpm dev:win10 status` first.
 6. Press `Ctrl+C` in the original terminal or run `pnpm dev:win10 down`, then check `status`. The database, credentials, and sessions persist under `data/win10/`. A database started separately with `db up` stays running. Stop services before changing settings, then use the original startup command again.
 
+## Connected applications in native Windows 10 development
+
+Native Windows Workbench serves local connected applications through the same-origin `/apps/` path. This example requires a data domain, application registration permission, and the TwinCore **service edition**. If building from the Twin repository, extract `dist/service/ontoplato-twin-release.zip` to a separate directory. The static archive of the same name directly under `dist/` lacks the service entry point.
+
+### Configure the local upstream and domain allowlist
+
+The upstream service listens only on `127.0.0.1`. The Windows Workbench Vite proxy reads `ONTOMATO_APP_UPSTREAMS` from `.env.win10` as a per-domain allowlist. Each JSON key is the target data domain ID, and each value is an array of complete loopback URLs allowed for that domain. The URL must exactly match the `upstream` used when the connected application is registered. Every proxy request rechecks the URL against the authenticated user's domain; identical URLs configured in separate domains do not share permission.
+
+1. Stop the current development stack and edit `.env.win10` at the Workbench repository root. Replace `domain-id` with the actual data domain ID. If other domains already exist, add this domain to the same JSON object.
+
+```dotenv
+ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
+```
+
+2. Run `pnpm dev:win10` and note the Workbench URL printed after `[win10] ready`. The Windows stack passes the allowlist to the local Vite proxy; the data engine remains responsible for entry authorization and the authenticated user identity. Never commit `.env.win10`.
+3. Open a second PowerShell terminal at the Workbench repository root. Enter the extracted service directory containing `deploy` and `dist`. These commands create the scene directory and start TwinCore Editor in the foreground.
+
+```powershell
+$twinRelease = Resolve-Path -LiteralPath (Read-Host 'Enter the extracted TwinCore service directory')
+$env:PORT = '38089'
+$env:EDITOR_HOST = '127.0.0.1'
+$env:TWIN_WORKBENCH_ORIGIN = (Read-Host 'Enter the Workbench URL printed by pnpm dev:win10').TrimEnd('/')
+$env:TWIN_SCENE_STORE = (New-Item -ItemType Directory -Force -Path .\data\win10\twin-scenes).FullName
+node (Join-Path $twinRelease 'deploy\editor.mjs')
+```
+
+TwinCore defaults to port `8080`. This example sets `PORT=38089` to match the allowlist. Set `TWIN_WORKBENCH_ORIGIN` to the actual Workbench URL, which defaults to `http://127.0.0.1:25173`. `pnpm dev:win10 status` checks only PostgreSQL, Java, Agent Runtime, Workbench, and Vite. In another terminal, run `(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:38089/).StatusCode` and expect `200`. Verify the scene catalog after signing in to Workbench.
+
+### Register the connected application and establish the entry cookie
+
+Using a domain administrator with application registration permission, call `POST /api/data-query/platform/applications/connected` through the Workbench gateway. The request must carry the domain administrator's current `tk` or `X-API-Key` credential. The example reads a temporary credential from an environment variable. Never write a real credential into a script. Use the connected application declaration supplied by the upstream release package, changing `upstream` to an allowed loopback URL. Before registering an existing ID again, check its owner and current upstream.
+
+Set `upstreamPrefix` to `/` or the path required by the upstream service. A non-root path must start and end with `/`, as in `/editor/`. Each path segment may contain only ASCII letters, digits, underscores, and hyphens. Registration rejects `/editor` because it lacks the trailing slash.
+
+```powershell
+$twinRelease = Resolve-Path -LiteralPath (Read-Host 'Enter the extracted TwinCore service directory')
+$body = Get-Content (Join-Path $twinRelease 'deploy\connected.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$body.upstream = 'http://127.0.0.1:38089'
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$json = $body | ConvertTo-Json -Depth 8 -Compress
+$payload = $utf8.GetBytes($json)
+$headers = @{ tk = $env:ONTOMATO_TK }
+$workbenchUrl = (Read-Host 'Enter the Workbench URL printed by pnpm dev:win10').TrimEnd('/')
+Invoke-RestMethod -Method Post -Uri "$workbenchUrl/api/data-query/platform/applications/connected" `
+  -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $payload
+```
+
+Run this example in a separate PowerShell terminal after setting the temporary `ONTOMATO_TK` environment variable there. For an API key, use `$headers = @{ 'X-API-Key' = $env:ONTOMATO_API_KEY }` instead. A successful response contains `applicationId` and `entryPath`. A connected application must have an empty `panelUses`. Register a separate panel application for panel dependencies.
+
+After sign-in, Workbench sets the same-origin, HttpOnly `ontomato_app_entry` cookie through `PUT /api/data-query/platform/applications/entry-cookie`. Vite checks each entry request at `/internal/app-entry`. For connected applications, Vite calls `/sso/verify` and tries `/sso/verifyByApiKey` only on `401`. The proxy returns `403` if an authenticated user lacks `data.domainId` or the domain does not allow the target URL. The proxy forwards cookies to the trusted loopback upstream. TwinCore verifies the user with Workbench and separates personal scenes by domain and user. Register only trusted services and never log cookies or credentials.
+
+### Authorize, verify, and recover
+
+1. After registration, grant the target role access to the application entry under **Permissions → Permission policies**. If you also installed the scene panel application, grant access to its panel entry separately.
+2. Sign in to Workbench again as the target user. Check the application catalog and the `entryPath` returned at registration. Verify that the editor home page and static resources return `200`, then open the personal scene catalog through Workbench.
+
+3. If loading fails, check the TwinCore root path `/` first, then `ONTOMATO_APP_UPSTREAMS` in `.env.win10`, the registered URL, the entry cookie, and the role permissions. Inspect the `/__twin/scenes.json` request through the same-origin Workbench entry. To roll back, run `pnpm dev:win10 down`, restore the original allowlist and upstream settings, restart the affected services, check the registered URL, and sign in again.
+
 ## PI, Codex, and scripts on Windows 10
 
 PI and Codex share the domain model settings and run commands in Git Bash in native Windows development. You can leave the model settings empty for sign-in and data queries.

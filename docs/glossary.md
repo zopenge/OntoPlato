@@ -28,6 +28,7 @@ This glossary is the canonical Chinese ↔ English terminology reference for `do
 | 对象浏览器 | Object browser | `applications/browser.json`, `platform-core` (`base/en.ts`) | Entry `/browser/data`. |
 | 智能体构建 | Agent Builder | `platform-core` (`base/en.ts`: `agentBuilder`) | Sidebar entry for configuring agents. |
 | 应用构建 | App builder | `workbench-server` (`builtins.ts`), `platform-core` (`base/en.ts`: `appBuilder.title`) | Sentence case in UI. |
+| 连接应用 | Connected application | `data-engine-core` (`ApplicationController`: `applications.connected.create`) | An application registered with an upstream service and reached through the Workbench same-origin gateway. |
 | 本体管理器 | Ontology manager | `applications/ontology.json`, `platform-core` (`base/en.ts`) | Four-layer semantic & governance console. |
 | 质量诊断 | Quality diagnosis | `workbench-server` (`builtins.ts`), `platform-core` (`base/en.ts`) | Built-in diagnostics app (`/ops`). |
 | 权限管理 | Permissions | `applications/permissions.json` | Domain identity, roles, policies, and organization. |

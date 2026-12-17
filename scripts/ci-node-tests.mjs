@@ -7,6 +7,7 @@ import { pnpmInvocation } from "./pnpm-invocation.mjs";
 
 export const PREBUILD_PACKAGE = "@ontomato/skill-scripts";
 export const CONTRACTS_PACKAGE = "@ontomato/contracts";
+export const ROOT_PACKAGE = "ontoplato";
 /** Packages whose `test` script runs under `pnpm test:scripts` (node:test) rather than Vitest. */
 export const SCRIPT_TEST_ONLY_PACKAGES = ["@ontomato/apps-sdk"];
 /** Heavy workspace packages run as dedicated CI shards. */
@@ -38,6 +39,7 @@ export function ciNodeTestMatrix() {
 /** Exclusions for the catch-all workspace package sweep (so no package is run twice). */
 export function catchAllPackageExclusions(includeDedicated = true) {
   return [
+    ROOT_PACKAGE,
     CONTRACTS_PACKAGE,
     ...SCRIPT_TEST_ONLY_PACKAGES,
     ...(includeDedicated ? DEDICATED_TEST_PACKAGES : []),

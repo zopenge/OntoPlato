@@ -160,3 +160,10 @@ test("CI node test shards cover every workspace test package without silent gaps
     }
   }
 });
+
+test("CI catch-all test sweep excludes the repository root package", () => {
+  assert.ok(
+    catchAllPackageExclusions(true).includes("ontoplato"),
+    "the root package would recursively invoke ci-node-tests.mjs all",
+  );
+});

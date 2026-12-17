@@ -50,6 +50,16 @@ test("native callbacks follow port overrides without importing another stack's c
   assert.equal(existsSync(join(root, "data")), false);
 });
 
+test("connected apps use only the explicit checkout-local upstream mapping", async t => {
+  const { loadWin10Config } = await import("./dev-win10.mjs");
+  const root = checkout(t);
+  const inherited = { ONTOMATO_APP_UPSTREAMS: '{"5":["https://other.example.com"]}' };
+  assert.equal(loadWin10Config(root, inherited).env.ONTOMATO_APP_UPSTREAMS, undefined);
+  const mapping = '{"42":["http://127.0.0.1:38089"]}';
+  writeFileSync(join(root, ".env.win10"), `ONTOMATO_APP_UPSTREAMS='${mapping}'\n`);
+  assert.equal(loadWin10Config(root, inherited).env.ONTOMATO_APP_UPSTREAMS, mapping);
+});
+
 test("reject ambiguous, empty and out-of-range port assignments", async t => {
   const { loadWin10Config, checkWin10Ports } = await import("./dev-win10.mjs");
   const root = checkout(t);

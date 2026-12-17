@@ -213,15 +213,23 @@ provide(shellContextKey, {
  * conversation's row and changes it from the row's menu.
  */
 const panelConfirmation = ref<{ sessionId: string; confirmBeforeExecute: boolean } | null>(null);
-watch(sessionId, async (id) => {
+// The session ID exists before the first send binds the agent channel. The run feed
+// tells us when the owner setting is readable, including for a newly created row.
+const panelSettingsSession = computed(() => {
+  const row = nav.currentSession.value;
+  return row?.id === sessionId.value && row?.latestRun ? row.id : null;
+});
+watch(panelSettingsSession, async (id, _, onCleanup) => {
   panelConfirmation.value = null;
   const port = props.panelOperations;
   if (!port || id === null) return;
+  let active = true;
+  onCleanup(() => { active = false; });
   try {
     const confirmBeforeExecute = await port.read(id);
-    if (sessionId.value === id && confirmBeforeExecute !== null) panelConfirmation.value = { sessionId: id, confirmBeforeExecute };
+    if (active && confirmBeforeExecute !== null) panelConfirmation.value = { sessionId: id, confirmBeforeExecute };
   } catch (error) {
-    if (sessionId.value === id) report(error);
+    if (active) report(error);
   }
 }, { immediate: true });
 async function setPanelConfirmation(id: string, confirm: boolean) {

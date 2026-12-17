@@ -1,6 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 import { createApp, defineComponent, h, nextTick, onMounted, ref, type App } from "vue";
 import ShellNavBody from "../components/ShellNavBody.vue";
+import AgentShell from "../components/AgentShell.vue";
+import { createAgentHostClient } from "../host";
+import { useAgentNav } from "../useAgentNav";
+import { testDisplay } from "./display";
 import type { ShellLabels, ShellPanelOperationsPort } from "../types";
 
 const agentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -90,6 +94,75 @@ it("shows the owner whether agents ask before panel operations, and lets the own
   await settle();
   expect(writes).toEqual([[sessionId, false], [sessionId, true]]);
   expect(row().querySelector(".session-automatic")).toBeNull();
+});
+
+async function mountedShell(read: ShellPanelOperationsPort["read"]) {
+  const workbench = { id: "agents", label: "Agents", features: [] };
+  const display = testDisplay(workbench);
+  const client = createAgentHostClient({ request: async () => Response.json({ agents: [agent] }) });
+  const current = ref<string | null>(null);
+  const panelOperations: ShellPanelOperationsPort = {
+    read,
+    write: async (_, confirm) => confirm,
+  };
+  let nav!: ReturnType<typeof useAgentNav>;
+  app = createApp(defineComponent({
+    setup() {
+      nav = useAgentNav({ client: () => client, agentId: () => agentId, setAgentId: () => {},
+        sessionId: () => current.value, setSessionId: id => { current.value = id; } });
+      return () => h(AgentShell, { workbench, client, labels, nav, display, panelOperations, agentId, sessionId: current.value });
+    },
+  }));
+  const root = document.createElement("div");
+  document.body.append(root);
+  app.mount(root);
+  current.value = sessionId;
+  await settle();
+  nav.promoteSession(session, session.title);
+  await settle();
+  return { root, nav, current };
+}
+
+it("offers confirmation on the first run even when the conversation was created before its channel was bound", async () => {
+  let bound = false;
+  const { root, nav } = await mountedShell(async () => bound ? true : null);
+  root.querySelector<HTMLButtonElement>(".session-more")!.click();
+  await settle();
+  expect(root.querySelector(".session-panel-confirmation")).toBeNull();
+  bound = true;
+  nav.sessions.value[0]!.latestRun = { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", status: "running", stopReason: null };
+  await settle();
+  expect(root.querySelector(".session-panel-confirmation")?.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("ignores a late owner setting after starting a new conversation and reads once per bound row", async () => {
+  const reads: string[] = [];
+  let finish!: (value: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { finish = resolve; });
+  const { root, nav, current } = await mountedShell(async id => {
+    reads.push(id);
+    return id === sessionId ? pending : null;
+  });
+  const run = { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", status: "running" as const, stopReason: null };
+  nav.sessions.value[0]!.latestRun = run;
+  await settle();
+  nav.sessions.value[0]!.latestRun = { ...run, id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" };
+  await settle();
+  expect(reads).toEqual([sessionId]);
+  current.value = null;
+  await settle();
+  const other = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  current.value = other;
+  nav.promoteSession({ ...session, id: other, latestRun: run }, "Other conversation");
+  await settle();
+  finish(false);
+  await settle();
+  expect(reads).toEqual([sessionId, other]);
+  expect(root.querySelector(".session-automatic")).toBeNull();
+  root.querySelector<HTMLButtonElement>(".session-more")!.click();
+  await settle();
+  expect(root.querySelector(".session-menu")).not.toBeNull();
+  expect(root.querySelector(".session-panel-confirmation")).toBeNull();
 });
 
 it("offers the choice to nobody but the conversation's owner", async () => {

@@ -63,6 +63,64 @@ Node 服务读取仓根 `.env`（进程环境变量优先级更高），运行�
 5. 在另一终端运行 `pnpm dev:win10 status`，确认 PostgreSQL 为 `running`、四个服务均为 `ready`。`pnpm dev:win10 logs` 显示 `data/win10/logs/` 下各服务最近的日志。端口冲突时，修改报错指出的 `.env.win10` 配置项，避免停止其他实例。启动失败时先检查相应日志和 `pnpm dev:win10 status`。
 6. 在启动终端按 `Ctrl+C` 或执行 `pnpm dev:win10 down`，再用 `status` 确认停止。脚本保留 `data/win10/` 下的数据库、凭据和会话；单独用 `db up` 启动的数据库会继续运行。调整配置前先停止服务，再用原命令启动。
 
+## Windows 10 原生开发中的连接应用
+
+Windows 原生工作台通过同源 `/apps/` 路径访问本机连接应用。以下示例需要已有数据域、应用登记权限和 TwinCore **服务版**发行包。若从 Twin 仓库构建，请使用 `dist/service/ontoplato-twin-release.zip`，解压到独立目录；`dist/` 下的同名静态包不含服务入口。
+
+### 配置本机上游与域允许列表
+
+上游服务只监听 `127.0.0.1`，Windows 工作台的 Vite 代理从 `.env.win10` 中的 `ONTOMATO_APP_UPSTREAMS` 读取按域划分的允许列表。JSON 的键是目标数据域 ID，值是该域允许访问的完整回环地址数组；地址必须与连接应用登记时的 `upstream` 完全一致。每次代理请求都会按已认证用户的数据域重新核对上游地址；不同数据域即使配置了相同地址，也不会共享允许权限。
+
+1. 在工作台仓库根目录停止当前开发栈，编辑 `.env.win10`。将 `domain-id` 替换为实际数据域 ID；已有其他域时，将本域合并到同一个 JSON 对象中。
+
+```dotenv
+ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
+```
+
+2. 运行 `pnpm dev:win10`，记录 `[win10] ready` 输出的工作台 URL。Windows 栈会把允许列表传给本机 Vite 代理；数据引擎仍负责入口权限和认证用户身份。不要提交 `.env.win10`。
+3. 在工作台仓库根目录打开另一个 PowerShell 终端，输入包含 `deploy` 和 `dist` 的服务版解压目录。以下命令会创建场景目录并在前台启动 TwinCore Editor。
+
+```powershell
+$twinRelease = Resolve-Path -LiteralPath (Read-Host '请输入 TwinCore 服务版解压目录')
+$env:PORT = '38089'
+$env:EDITOR_HOST = '127.0.0.1'
+$env:TWIN_WORKBENCH_ORIGIN = (Read-Host '请输入 pnpm dev:win10 输出的工作台 URL').TrimEnd('/')
+$env:TWIN_SCENE_STORE = (New-Item -ItemType Directory -Force -Path .\data\win10\twin-scenes).FullName
+node (Join-Path $twinRelease 'deploy\editor.mjs')
+```
+
+TwinCore 默认监听 `8080`，示例用 `PORT=38089` 匹配允许列表。`TWIN_WORKBENCH_ORIGIN` 必须是工作台实际地址，默认是 `http://127.0.0.1:25173`。`pnpm dev:win10 status` 只检查 PostgreSQL、Java、Agent Runtime、Workbench 和 Vite。另开终端执行 `(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:38089/).StatusCode`，应返回 `200`。场景目录需要从工作台登录后验证。
+
+### 登记连接应用与建立入口 Cookie
+
+使用有应用登记权限的域管理员，通过工作台网关调用 `POST /api/data-query/platform/applications/connected`。请求必须携带当前域管理员的 `tk` 或 `X-API-Key` 凭据。下面示例从临时环境变量读取凭据，不要把真实凭据写入脚本。请求体应使用上游发行包提供的连接应用声明，并将 `upstream` 改为允许列表中的回环地址。重复登记前先核对应用 ID 的归属和现有上游地址。
+
+将 `upstreamPrefix` 设为 `/` 或上游服务要求的路径。非根路径必须以 `/` 开头和结尾，例如 `/editor/`。每个路径段只能包含英文字母、数字、下划线和连字符。登记时会拒绝缺少末尾斜线的 `/editor`。
+
+```powershell
+$twinRelease = Resolve-Path -LiteralPath (Read-Host '请输入 TwinCore 服务版解压目录')
+$body = Get-Content (Join-Path $twinRelease 'deploy\connected.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$body.upstream = 'http://127.0.0.1:38089'
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$json = $body | ConvertTo-Json -Depth 8 -Compress
+$payload = $utf8.GetBytes($json)
+$headers = @{ tk = $env:ONTOMATO_TK }
+$workbenchUrl = (Read-Host '请输入 pnpm dev:win10 输出的工作台 URL').TrimEnd('/')
+Invoke-RestMethod -Method Post -Uri "$workbenchUrl/api/data-query/platform/applications/connected" `
+  -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $payload
+```
+
+在单独的 PowerShell 终端运行示例，先在该终端配置临时环境变量 `ONTOMATO_TK`。如使用 API Key，将请求头改为 `$headers = @{ 'X-API-Key' = $env:ONTOMATO_API_KEY }`。成功响应包含 `applicationId` 和 `entryPath`。连接应用的 `panelUses` 必须为空；有面板依赖时请单独登记面板应用。
+
+登录后，工作台通过 `PUT /api/data-query/platform/applications/entry-cookie` 设置同源、HttpOnly 的 `ontomato_app_entry` Cookie。Vite 对每次入口请求调用 `/internal/app-entry` 检查权限。对于连接应用，Vite 调用 `/sso/verify`，仅在返回 `401` 时改用 `/sso/verifyByApiKey`。已认证用户缺少 `data.domainId` 或该域未允许目标地址时，代理返回 `403`。代理会向可信回环上游转发 Cookie，TwinCore 据此向工作台验证用户并按域和用户隔离个人场景。仅登记可信服务，勿记录 Cookie 或凭据。
+
+### 授权、验证与恢复
+
+1. 登记连接应用后，在 **权限管理 → 权限策略** 给目标角色授权应用入口。若另装了场景面板应用，另行授权相应面板入口。
+2. 使用目标账号重新登录工作台，检查应用目录和登记返回的 `entryPath`。确认编辑器首页和静态资源返回 `200`，并通过工作台打开个人场景目录。
+
+3. 若加载失败，先检查 TwinCore 根路径 `/` 是否响应，再核对 `.env.win10` 中的 `ONTOMATO_APP_UPSTREAMS`、登记地址、入口 Cookie 和角色权限。通过工作台同源入口检查 `/__twin/scenes.json` 请求。若需回退，运行 `pnpm dev:win10 down`，恢复原允许列表和上游配置，重新启动相应服务，核对登记地址后重新登录。
+
 ## Windows 10 的 PI、Codex 和脚本
 
 Windows 原生开发环境中的 PI 和 Codex 共用域模型配置，均使用 Git Bash 执行命令。仅登录和查询数据时可以留空模型配置。

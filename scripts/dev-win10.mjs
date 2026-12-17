@@ -53,6 +53,7 @@ export function loadWin10Config(root, inherited = process.env) {
     AGENT_RUNTIME_URL: url(ports.AGENT_RUNTIME_PORT), DATA_QUERY_BASE_URL: url(ports.SERVER_PORT),
     ONTOMATO_QUERY_CALLBACK_URL: url(ports.SERVER_PORT),
     AGENT_RUNTIME_ROOT: dirs.runtime, ONTOMATO_LOG_DIR: dirs.logs,
+    ...(local.ONTOMATO_APP_UPSTREAMS ? { ONTOMATO_APP_UPSTREAMS: local.ONTOMATO_APP_UPSTREAMS } : {}),
   };
   const path = value => value ? resolve(root, value) : undefined;
   const tools = {
