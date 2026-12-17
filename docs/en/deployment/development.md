@@ -143,6 +143,8 @@ Run `pnpm test` from the repository root with the installed workspace dependenci
 
 The Windows scheduler retains file isolation and the existing timezone forks. Route tests wait for dynamic imports, Vue DOM updates, and message removal during cleanup. Every test runs on each invocation.
 
+The default Windows entry point requires the built-in Windows PowerShell with `Add-Type` enabled. Before tests start, PowerShell assigns the scheduler to a Windows Job Object dedicated to this run. Pressing `Ctrl-C` or an unexpected exit of the test CLI triggers cleanup of the scheduler and its descendants in that job. If the job cannot be set up, the command reports an error and exits before running tests.
+
 For a fixed worker count per package, run `node scripts/ci-node-tests.mjs all --workers=2`. Individual package commands and CI phase and shard arguments remain available. Non-Windows root runs use the existing sequential package schedule. These platform tests are separate from `pnpm test:scripts`, Java tests, and model or browser acceptance checks. Leave database test URLs unset for the default local suite. Its existing database-dependent skips remain conditional.
 
 ## Local development (Java data engine)

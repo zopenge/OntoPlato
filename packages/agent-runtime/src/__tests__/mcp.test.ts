@@ -1,6 +1,7 @@
 import { createServer, type ServerResponse } from "node:http";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { connectMcp, mcpToolDeclaration } from "../tools";
+import { listenForFetch } from "../../../../scripts/vitest-http-fixture";
 
 it("negotiates SSE only at initialization, keeps headers on both transports and never replays an action", async () => {
   let events: ServerResponse | undefined;
@@ -49,7 +50,7 @@ it("negotiates SSE only at initialization, keeps headers on both transports and 
       `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })}\n\n`,
     );
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenForFetch(server);
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("Missing test address");
@@ -166,7 +167,7 @@ it("forwards MCP progress notifications and aborts in-flight calls via signal", 
       }, 20);
     }
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenForFetch(server);
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing test address");
   let connection: Awaited<ReturnType<typeof connectMcp>> | undefined;
@@ -220,5 +221,25 @@ it("forwards MCP progress notifications and aborts in-flight calls via signal", 
     await connection?.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("rebinds HTTP fixtures when the listener reports a Fetch-blocked port", async () => {
+  const server = createServer((req, res) => res.end("fixture"));
+  let allocations = 0;
+  server.on("listening", () => allocations++);
+  const addressSpy = vi.spyOn(server, "address").mockReturnValueOnce({ address: "127.0.0.1", family: "IPv4", port: 6000 });
+  try {
+    await listenForFetch(server);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test address");
+    expect(allocations).toBeGreaterThanOrEqual(2);
+    expect(address.port).not.toBe(6000);
+    const response = await fetch(`http://127.0.0.1:${address.port}`);
+    expect(await response.text()).toBe("fixture");
+  } finally {
+    addressSpy.mockRestore();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });

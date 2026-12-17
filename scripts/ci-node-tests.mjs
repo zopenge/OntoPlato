@@ -39,12 +39,12 @@ function workerFlags(workers) {
 
 export async function runNodeTestPhase(phase, { shard = "", workers } = {}) {
   if (phase === "all" && workers === undefined && process.platform === "win32") {
-    const { runWindowsTests } = await import("./windows-node-tests.mjs");
+    const { runWindowsTestCommand } = await import("./windows-node-tests.mjs");
     const controller = new AbortController();
     const abort = () => controller.abort();
     process.once("SIGINT", abort);
     process.once("SIGTERM", abort);
-    try { return await runWindowsTests({ signal: controller.signal }); }
+    try { return await runWindowsTestCommand({ signal: controller.signal }); }
     finally { process.removeListener("SIGINT", abort); process.removeListener("SIGTERM", abort); }
   }
   workers ??= 2;

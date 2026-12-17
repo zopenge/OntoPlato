@@ -38,7 +38,7 @@
 
 ### Task 2: Schedule the Windows default
 
-**Files:** `package.json`, `scripts/ci-node-tests.mjs`, `scripts/windows-node-tests.mjs`, `scripts/windows-node-tests.node-test.mjs`.
+**Files:** `package.json`, `scripts/ci-node-tests.mjs`, `scripts/node-test-packages.mjs`, `scripts/windows-node-tests.mjs`, `scripts/windows-test-job.ps1`, `scripts/windows-node-tests.node-test.mjs`.
 
 **Interfaces:** `runNodeTestPhase(phase, { shard, workers })` selects the Windows default only for `all` without an explicit worker count. `runWindowsTests` uses existing pnpm invocation helpers, catch-all exclusions and workspace metadata. Job completion returns a numeric process status.
 
@@ -58,5 +58,15 @@ The user accepted the measured duration on 2026-12-17 and requested commit and p
 
 - [x] If a run is over budget, compare the slow group's collection, environment and test costs. Test one candidate at a time on the same files. For dependency changes check `assert.equal(root.ElMessage, deep.ElMessage)` and real form, dialog and message behavior. For slow route waits check rendered content, errors and redirects under existing timeouts. Retain only demonstrated improvements.
 - [x] Verify timezone files remain in their configured pools, all scope checks pass and no new skips occur. Run lint and type checks for changed scripts and configurations. Check translated documentation structure and `git diff --check`.
-- [x] Apply the user's accepted timing update in place of the original two-run 180-second gate. Record the final full command's status, elapsed time and coverage. The final invocation passed in 246.797 seconds with all original coverage preserved. Earlier successful trials took 222.928, 255.303, 223.145, 228.526 and 226.851 seconds, all above the original goal. The baseline and first scheduler invocation failed and remain recorded locally.
+- [x] Apply the user's accepted timing update in place of the original two-run 180-second gate. The pre-review invocation passed in 246.797 seconds with all original coverage preserved. Earlier successful trials took 222.928, 255.303, 223.145, 228.526 and 226.851 seconds, all above the original goal. The baseline and first scheduler invocation failed and remain recorded locally.
 - [x] Record evidence in `.build/win10-tests-180s.md` and commit only verified test optimizations and their paired documentation using `git commit -m "perf: reduce isolated test startup on Windows"` with explicit paths.
+
+### Review follow-up
+
+- [x] Protect route teardown with `finally`, clear inherited worker overrides regardless of case and isolate colliding log names. Check synchronous launch errors, cancellation and exit status propagation.
+- [x] Bind the scheduler to a per-run Windows Job Object before starting any tests. An earlier snapshot-based cleanup missed late descendants. Verify cancellation and loss of the CLI with real pnpm children, including an unrelated process and a worker created after startup.
+- [x] Diagnose eight Agent Runtime HTTP failures in a 211.414-second run. The local server could bind a port blocked by Fetch. Select a compatible port before issuing requests, and test rebinding with a real listener and Fetch call. The 213.353-second pre-guard run passed with the original 760 files, one added MCP case and all original skips.
+- [x] Verify interactive output, cancellation and startup on Windows console code pages `437` and `65001`. Accept one optional UTF-8 BOM on the startup token, reject malformed input and print the log directory before prebuild. Scheduler and workflow checks passed 29/29.
+- [x] Share `scripts/vitest-http-fixture.ts` with the two Workbench Server suites that failed with Fetch `bad port` in a 212.758-second run. Forcing blocked ports on the first allocation reproduced the issue in all 28 cases; the same cases passed with real HTTP after rebinding. No request or test was retried.
+- [x] Complete independent re-review after the guard, console and HTTP fixes. No outstanding findings. `pnpm test:scripts` passed with 320 passes, one conditional PostgreSQL skip, and a successful SDK reference check. Type checks passed for Workbench Web, Workbench Server and Agent Runtime.
+- [x] Run the reviewed Windows entry point with Node 24.24.0 and no test database URL. `pnpm test` exited 0 in 224.408 seconds, above the original 180-second goal. Per-file comparison confirmed all 16 Vitest targets and 760 files, 5,291 passes (one added MCP regression), the same 18 conditional skips and 346 contract passes.

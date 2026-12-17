@@ -143,6 +143,8 @@ Windows 原生开发环境中的 PI 和 Codex 共用域模型配置，均使用 
 
 Windows 调度器保留文件隔离和现有时区测试的 fork 进程。路由测试等待动态导入、Vue DOM 更新，并在清理时等待消息消失。每次命令都会实际执行全部测试。
 
+Windows 默认入口需要系统自带的 Windows PowerShell，并要求允许使用 `Add-Type`。启动测试前，PowerShell 将调度器加入本次运行专用的 Windows 作业对象（Job Object）。按 `Ctrl-C` 取消或测试入口进程意外退出时，系统会清理该作业中的调度器及其子进程。若无法建立作业，命令会在测试开始前报错退出。
+
 如需固定每个包的 worker 数，运行 `node scripts/ci-node-tests.mjs all --workers=2`。也可以继续使用各包命令及 CI 阶段、分片参数。非 Windows 根目录命令沿用原有的包串行调度。平台全量测试与 `pnpm test:scripts`、Java 测试及模型或浏览器验收分别执行。默认本地测试不配置数据库测试 URL，原有依赖数据库的条件跳过仍按条件生效。
 
 ## 本地开发（Java 数据引擎）

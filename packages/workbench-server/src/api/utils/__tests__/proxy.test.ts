@@ -2,6 +2,7 @@ import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
+import { listenForFetch } from "../../../../../../scripts/vitest-http-fixture";
 import { proxyResponse, proxyUpstream } from "../proxy";
 
 let servers: http.Server[] = [];
@@ -174,12 +175,10 @@ function proxyApp(upstreamBase: string): Promise<string> {
   return serve(app);
 }
 
-function serve(app: express.Express): Promise<string> {
-  return new Promise((resolve) => {
-    const server = app.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as AddressInfo;
-      resolve(`http://127.0.0.1:${port}`);
-    });
-    servers.push(server);
-  });
+async function serve(app: express.Express): Promise<string> {
+  const server = http.createServer(app);
+  await listenForFetch(server);
+  servers.push(server);
+  const { port } = server.address() as AddressInfo;
+  return `http://127.0.0.1:${port}`;
 }

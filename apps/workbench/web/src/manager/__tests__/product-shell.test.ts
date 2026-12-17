@@ -157,16 +157,19 @@ beforeEach(() => {
   vi.spyOn(window.location, "reload").mockImplementation(reload);
 });
 afterEach(async () => {
-  resetPage();
   // 外壳弹的 ElMessage 独立挂在页面上，不随 #app 卸载关闭；留着它，默认 3 秒的自动关闭会把离场动画
   // 拖到测试环境拆掉之后，离场里的 requestAnimationFrame 已被移除，vitest 记成未处理错误。每个用例
   // 结束时显式关掉全部消息，并等离场在环境存活期间跑完。
-  ElMessage.closeAll();
-  await settle();
-  await vi.waitFor(() => expect(document.querySelector(".el-message")).toBeNull());
-  vi.mocked(window.location.replace).mockRestore();
-  vi.mocked(window.location.reload).mockRestore();
-  vi.unstubAllGlobals();
+  try {
+    resetPage();
+    ElMessage.closeAll();
+    await settle();
+    await vi.waitFor(() => expect(document.querySelector(".el-message")).toBeNull());
+  } finally {
+    vi.mocked(window.location.replace).mockRestore();
+    vi.mocked(window.location.reload).mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("按应用 ID 返回单个目录条目，并区分列表和缺失应用", async () => {

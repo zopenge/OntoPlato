@@ -9,6 +9,7 @@ import {
 } from "@ontomato/contracts/model-settings";
 import { ModelGatewayClient } from "../gateway-client";
 import { litellmEntry, resolvedModel } from "../model";
+import { listenForFetch } from "../../../../scripts/vitest-http-fixture";
 
 /** What the runtime sends a lease, and what the data plane answers it with. */
 let leased: unknown;
@@ -69,7 +70,7 @@ const server = createServer(async (req, res) => {
   json(res, 404, { error: { message: "no such route" } });
 });
 beforeAll(async () => {
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  await listenForFetch(server);
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
 afterAll(async () => {

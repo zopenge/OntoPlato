@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { listenForFetch } from "../../../../../../scripts/vitest-http-fixture";
 import { runtimeSessionRunFrameSchema } from "@ontomato/contracts/agent-runtime-events";
 import { agentHostSessionRunFrameSchema } from "@ontomato/contracts/agent-host";
 import { USER_ATTACHMENT_MAX_BYTES } from "@ontomato/contracts/user-attachments";
@@ -195,7 +196,7 @@ beforeAll(async () => {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "fixture" } }));
   });
-  await new Promise<void>((resolve) => runtimeServer.listen(0, "127.0.0.1", resolve));
+  await listenForFetch(runtimeServer);
   process.env.AGENT_RUNTIME_URL = `http://127.0.0.1:${(runtimeServer.address() as { port: number }).port}`;
   process.env.AGENT_RUNTIME_SERVICE_TOKEN = "fixture-runtime-token";
   const app = express();
@@ -216,8 +217,8 @@ beforeAll(async () => {
   app.use((error: Error & { status?: number; code?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(error.status ?? 500).json({ error: { code: error.code ?? "ERROR", message: error.message } });
   });
-  server = app.listen(0, "127.0.0.1");
-  await new Promise<void>((resolve) => server.once("listening", resolve));
+  server = createServer(app);
+  await listenForFetch(server);
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   url = base + "/api/assistant";
 });
