@@ -1,5 +1,7 @@
 package io.ontomato.dataengine.controller;
 
+import io.ontomato.dataengine.service.authorization.ObjectSave;
+import io.ontomato.dataengine.service.authorization.ManagementEndpoint;
 import io.ontomato.dataengine.productstorage.CoreAssetProductReferences;
 import io.ontomato.dataengine.productstorage.CoreAssetProductReferences.Asset;
 import io.ontomato.dataengine.service.authorization.ManagementRequestAccess.Owned;
@@ -47,8 +49,11 @@ import io.ontomato.dataengine.service.impl.ABCProgramServiceImpl;
 import io.ontomato.dataengine.service.impl.ActionDefinitionProjector;
 import io.ontomato.dataengine.config.BusinessConfig;
 import io.ontomato.dataengine.config.ControllerConst;
+import io.ontomato.dataengine.config.SSOProps;
 import io.ontomato.dataengine.core.bean.User;
+import io.ontomato.dataengine.dataAdapter.DataAdapterUpstreamAuthException;
 import io.ontomato.dataengine.security.CaseExecutionGuard;
+import io.ontomato.dataengine.service.ActionCallerCredential;
 import io.ontomato.dataengine.service.ActionExecutionFiles;
 import io.ontomato.dataengine.service.ActionForm;
 import io.ontomato.dataengine.service.ActionPreconditionService.CallerScopeDenied;
@@ -64,13 +69,12 @@ import io.ontomato.dataengine.service.PanelFormFields;
 import io.ontomato.dataengine.service.PreviewExecution;
 import io.ontomato.dataengine.service.SandboxPermissionPresentation;
 import io.ontomato.dataengine.service.sys.impl.MemberSubjectDirectory;
-import io.ontomato.dataengine.service.agent.ActionCreationService;
 import io.ontomato.dataengine.service.agent.OntologyAgentAccess;
-import io.ontomato.dataengine.service.impl.ActionDraftService;
 import io.ontomato.dataengine.service.BusinessConfigService;
 import io.ontomato.dataengine.service.sys.impl.MemberCapabilityGrantLookup.Admission;
 import io.ontomato.dataengine.service.identity.SaTokenIdentityService;
 import io.ontomato.dataengine.service.authorization.ActionAuthorization;
+import io.ontomato.dataengine.service.authorization.AuthorizationService.ActionPath;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.Standalone;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.WorkflowStep;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.SubjectContext;
@@ -84,6 +88,7 @@ import io.ontomato.dataengine.service.ExecutionTarget;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import io.ontomato.dataengine.service.sys.bean.permission.UserDataPermission;
+import io.ontomato.dataengine.util.ApiKeyRequest;
 import io.ontomato.dataengine.util.SystemUtils;
 
 import lombok.extern.slf4j.Slf4j;
@@ -105,6 +110,9 @@ public class ActionController {
 	
 	@Autowired
 	private BusinessConfigService businessConfigService;
+
+	@Autowired(required = false)
+	private SSOProps ssoProps;
 	
 	@Autowired
 	private ActionService actionService;
@@ -130,9 +138,6 @@ public class ActionController {
 	@Autowired
 	private SandboxPermissionPresentation sandboxPermissionPresentation;
 
-	@Autowired
-	private ActionDraftService actionDraftService;
-
 	@Autowired private ActionTrialService actionTrials;
 
 	@Autowired private ActionTrialStore actionTrialStore;
@@ -145,6 +150,7 @@ public class ActionController {
 	@Autowired
 	private ObjectMapper objectMapper;
 	
+	@ManagementEndpoint(value = ObjectSave.ACTION, enforced = false)
 	@PostMapping("/action/generateFromNatureLanguage")
     @ResponseBody
     public JSONObject generateFromNatureLanguage(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang, @RequestBody JSONObject param) {
@@ -163,25 +169,6 @@ public class ActionController {
 			}
 			ret.put("success", true);
 			ret.put("data", action);
-		} catch (Exception e) {
-            if (e instanceof ActionAuthorization.Denied denied) throw denied;
-			log.error(e.getMessage(), e);
-			ret.put("success", false);
-			ret.put("message", e.getMessage());
-		}
-		return ret;
-	}
-	
-	@PostMapping("/action/exampleRequests")
-    @ResponseBody
-    public JSONObject exampleRequests(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang) {
-		JSONObject ret = new JSONObject();
-		try {
-			User user = SystemUtils.getCurUser();
-			authorization.requireCreate(authorization.subject(user));
-			List<String> examples = actionService.exampleRequests(lang, user.getDomainId());
-			ret.put("success", true);
-			ret.put("data", JSONObject.of("examples", examples));
 		} catch (Exception e) {
             if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			log.error(e.getMessage(), e);
@@ -216,6 +203,7 @@ public class ActionController {
 		return values;
 	}
 
+	@ManagementEndpoint(value = ObjectSave.ACTION, enforced = false)
 	@PostMapping("/action/save")
     @ResponseBody
     public JSONObject save(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang, @RequestBody JSONObject request) {
@@ -248,59 +236,6 @@ public class ActionController {
             if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			e.writeTo(ret);
 		} catch (Exception e) {
-			log.error(e.getMessage(), e);
-			ret.put("success", false);
-			ret.put("message", e.getMessage());
-		}
-		return ret;
-	}
-	
-	@GetMapping("/action/creationAgent")
-    @ResponseBody
-    public JSONObject creationAgent() {
-        authorization.requireCreate(authorization.subject(SystemUtils.getCurUser()));
-		return JSONObject.of("success", true, "data", JSONObject.of("agentId", ActionCreationService.AGENT));
-	}
-
-	/**
-	 * Builds a draft from the last files of a conversational action-creation run. The explain
-	 * agent runs here once; the returned draft carries its explanation for a direct save.
-	 */
-	@PostMapping("/action/drafts")
-    @ResponseBody
-    public JSONObject drafts(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang, @RequestBody JSONObject param) {
-		JSONObject ret = new JSONObject();
-		try {
-			String sessionId = param.getString("sessionId");
-			String runId = param.getString("runId");
-			if (sessionId == null || runId == null) {
-				throw new Exception("sessionId and runId are required");
-			}
-			JSONObject draft = actionDraftService.create(sessionId, runId, lang);
-			ret.put("success", true);
-			ret.put("data", draft);
-		} catch (Exception e) {
-            if (e instanceof ActionAuthorization.Denied denied) throw denied;
-			log.error(e.getMessage(), e);
-			ret.put("success", false);
-			ret.put("message", e.getMessage());
-		}
-		return ret;
-	}
-
-	/** Saves the snapshot as a pending draft, with explanation work done outside the request. */
-	@PostMapping("/action/saveDraft")
-    @ResponseBody
-    public JSONObject saveDraft(@RequestHeader(ControllerConst.LANG_HEADER_KEY) String lang, @RequestBody JSONObject param) {
-		JSONObject ret = new JSONObject();
-		try {
-			String draftId = param.getString("draftId");
-			if (draftId == null) throw new Exception("draftId is required");
-			Action action = actionDraftService.save(draftId, lang);
-			ret.put("success", true);
-			ret.put("data", action);
-		} catch (Exception e) {
-            if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			log.error(e.getMessage(), e);
 			ret.put("success", false);
 			ret.put("message", e.getMessage());
@@ -529,9 +464,20 @@ public class ActionController {
 
 	@Bean
 	WorkbenchPanelRead actionPanelDeleteRefusal() {
-		return new WorkbenchPanelRead("platform:Action", "deleteRefusal", (subject, parameters) ->
-				JSONObject.of("reason", actionService.deleteRefusal((String) parameters.get("primaryKey"),
-						LocaleContextHolder.getLocale().toLanguageTag(), subject)));
+		return new WorkbenchPanelRead("platform:Action", "deleteRefusal", (subject, parameters) -> {
+			var keys = WorkbenchPanelRead.availabilityPrimaryKeys(parameters);
+			String lang = LocaleContextHolder.getLocale().toLanguageTag();
+			var reasons = new ArrayList<String>(keys.size());
+			for (String key : keys) {
+				try {
+					reasons.add(actionService.deleteRefusal(key, lang, subject));
+				} catch (OwnerRefusal refusal) {
+					if ("ACTION_NOT_FOUND".equals(refusal.code())) reasons.add(refusal.getMessage());
+					else throw refusal;
+				}
+			}
+			return reasons;
+		});
 	}
 
 	@Bean
@@ -1154,6 +1100,8 @@ public class ActionController {
 					param.getJSONObject("values"), readOnly == null ? List.of() : readOnly.toJavaList(String.class),
 					lang, user, permission, target));
 			ret.put("success", true);
+		} catch (DataAdapterUpstreamAuthException e) {
+			throw e;
 		} catch (OwnerRefusal e) {
             if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			e.writeTo(ret);
@@ -1184,8 +1132,10 @@ public class ActionController {
 			}
 			ret.put("data", actionTrials.trialSavedAction(id, sample, preparedParams, lang, user,
 					identityService.getCurrentUserDataPermission(), executionTimeout(user),
-					callerToken(executionRequest)));
+					callerCredential(executionRequest)));
 			ret.put("success", true);
+		} catch (DataAdapterUpstreamAuthException e) {
+			throw e;
 		} catch (OwnerRefusal e) {
             if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			e.writeTo(ret);
@@ -1223,11 +1173,13 @@ public class ActionController {
 			ret.put("data", prepared.files().isEmpty()
 					? actionTrials.trialSavedAction(id, sample, prepared.params(), lang, user,
 							identityService.getCurrentUserDataPermission(), executionTimeout(user),
-							callerToken(executionRequest))
+							callerCredential(executionRequest))
 					: actionTrials.trialSavedAction(id, sample, prepared.params(), lang, user,
 							identityService.getCurrentUserDataPermission(), executionTimeout(user),
-							callerToken(executionRequest), prepared.files()));
+							callerCredential(executionRequest), prepared.files()));
 			ret.put("success", true);
+		} catch (DataAdapterUpstreamAuthException e) {
+			throw e;
 		} catch (OwnerRefusal e) {
             if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			e.writeTo(ret);
@@ -1323,15 +1275,17 @@ public class ActionController {
 			}
 			int timeoutMinutes = executionTimeout(user);
 			var target = agentExecutionScope.target(executionRequest, user, curUserDataPermission, ExecutionTarget.LIVE);
-			String token = callerToken(executionRequest);
+			var credential = callerCredential(executionRequest, path);
 			PythonExecuteResult result = uploadedFiles.isEmpty()
-					? actionService.execute(id, p, lang, user, curUserDataPermission, timeoutMinutes, target, path, token)
-					: actionService.execute(id, p, lang, user, curUserDataPermission, timeoutMinutes, target, path, token, uploadedFiles);
+					? actionService.execute(id, p, lang, user, curUserDataPermission, timeoutMinutes, target, path, credential)
+					: actionService.execute(id, p, lang, user, curUserDataPermission, timeoutMinutes, target, path, credential, uploadedFiles);
 			if (result.getError() != null && !"".equals(result.getError().trim())) {
 				throw new Exception(result.getError());
 			}
 			ret.put("success", true);
 			ret.put("data", result);
+		} catch (DataAdapterUpstreamAuthException e) {
+			throw e;
 		} catch (OwnerRefusal e) {
             if (e instanceof ActionAuthorization.Denied denied) throw denied;
 			e.writeTo(ret);
@@ -1356,6 +1310,28 @@ public class ActionController {
 				token = authorization.substring(7);
 		}
 		return token == null || token.isBlank() ? null : token.trim();
+	}
+
+	/**
+	 * Preserve the credential kind that authenticated this request. API-key requests are bound by
+	 * the HTTP authentication filter, while interactive standalone calls keep using a login token;
+	 * workflow steps are non-interactive and never forward an interactive session token.
+	 */
+	private ActionCallerCredential callerCredential(jakarta.servlet.http.HttpServletRequest request) {
+		return callerCredential(request, new Standalone());
+	}
+
+	private ActionCallerCredential callerCredential(jakarta.servlet.http.HttpServletRequest request, ActionPath path) {
+		if (ApiKeyRequest.from(request) != null) {
+			String header = ssoProps == null || !StringUtils.hasText(ssoProps.getApiKeyHeaderName())
+					? "X-API-Key"
+					: ssoProps.getApiKeyHeaderName();
+			return ActionCallerCredential.ofApiKey(request.getHeader(header));
+		}
+		if (path instanceof WorkflowStep) {
+			return ActionCallerCredential.none();
+		}
+		return ActionCallerCredential.ofToken(callerToken(request));
 	}
 
 	/** The action's creator and reviewer ids become the names a reader sees; a missing subject stays null. */

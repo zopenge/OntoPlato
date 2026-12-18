@@ -119,6 +119,10 @@ public final class GovernanceRefusals {
         return of("USER_CROSS_DOMAIN_FORBIDDEN", "user.error.crossDomainPermissionForbidden");
     }
 
+    public static OwnerRefusal policyFullDataReadOnly() {
+        return of("POLICY_FULL_DATA_READ_ONLY", "policy.readonly.fullData");
+    }
+
     // Role governance
     public static OwnerRefusal roleNotFound() {
         return of("ROLE_NOT_FOUND", "role.error.notFound");
@@ -236,5 +240,22 @@ public final class GovernanceRefusals {
 
     public static OwnerRefusal orgGrantNotFound() {
         return of("ORG_GRANT_NOT_FOUND", "org.grant.error.staleOrRemoved");
+    }
+
+    // Identity & authentication entry points
+    public static OwnerRefusal authInvalidCredentials() {
+        return of("AUTH_INVALID_CREDENTIALS", "auth.error.invalidCredentials");
+    }
+
+    public static OwnerRefusal authNoAccessibleDomain() {
+        return of("AUTH_NO_ACCESSIBLE_DOMAIN", "auth.error.noAccessibleDomain");
+    }
+
+    public static OwnerRefusal authDomainNotAuthorized() {
+        return of("AUTH_DOMAIN_NOT_AUTHORIZED", "auth.error.domainNotAuthorized");
+    }
+
+    public static OwnerRefusal authAccountAmbiguous() {
+        return of("AUTH_ACCOUNT_AMBIGUOUS", "auth.error.accountAmbiguous");
     }
 }

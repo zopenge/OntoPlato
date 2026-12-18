@@ -1,3 +1,4 @@
+import { productProjectionSchema } from "@ontomato/contracts/product-panels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -105,7 +106,7 @@ function buildPanelRecord(
         typeTable: { objectTypes },
         components: catalogue,
       });
-      projections.set(definition.id!, {
+      projections.set(definition.id!, productProjectionSchema.parse({
         ...projection,
         id: definition.id!,
         name: memberName,
@@ -117,7 +118,7 @@ function buildPanelRecord(
         revision: 1,
         createdAt: "2026-11-24T00:00:00Z",
         updatedAt: "2026-11-24T00:00:00Z",
-      });
+      }));
       return [memberName, { ...placement, target: { projectionId: definition.id! } }];
     }),
   );
@@ -806,13 +807,11 @@ async function mountProjectionsApp(options: MountOptions = {}) {
             id: fixture.id,
             name: fixture.name,
             canManage: fixture.canGrant,
-            fixedDistribution: false,
             kindDescriptor: {
               kind: "PROJECTION",
               label: "Projection",
               action: false,
               supportsDomainWide: true,
-              creatable: true,
               levels: [
                 { id: "USE", label: "Use" },
                 { id: "EDIT", label: "Edit" },
@@ -828,7 +827,6 @@ async function mountProjectionsApp(options: MountOptions = {}) {
               hint: null,
             },
             authorRow: { authors: [{ id: "u-1", name: "Alice" }], levelLabel: "Edit", userCount: 1 },
-            platformBuiltinRow: null,
             policies: level
               ? [{
                   policyId: policy.primaryKey,

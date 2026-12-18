@@ -84,6 +84,7 @@ import TypedValue from "./TypedValue.vue";
 import {
   extractOperationInputFieldErrors,
   formatOperationOutcome,
+  isTopLevelRefusal,
   resolveOperationInputFields,
   type OperationBatchReceipt as BatchReceipt,
   type OperationOutcome,
@@ -91,6 +92,7 @@ import {
   agentOperationSecretRefusal,
   agentOperationUploadRefusal,
 } from "@ontomato/panel-runtime/core/operation-dispatch";
+import { useOperationAvailabilityMap } from "@ontomato/panel-runtime/core/panel-operation";
 import {
   isActionValuesEnvelope,
   hasAgentOperationSecretInput,
@@ -260,7 +262,6 @@ const RESERVED_MEMBER_INPUTS = new Set([
   "checkDisabledWhen",
   "rowActionIconVariant",
   "metaField",
-  "localRowActionAvailability",
   "rowOpenEntryPath",
 ]);
 
@@ -458,8 +459,6 @@ const props = withDefaults(
     rowActionIconVariant?: "ghost" | "bordered";
     /** Optional field key rendered right-aligned on the second line beside the subtitle in compact `"list"` layout. */
     metaField?: string;
-    /** Optional runtime disabled state and hover reason for `kind: "local"` row actions, keyed by local action `id`. */
-    localRowActionAvailability?: Readonly<Record<string, { readonly disabled?: boolean; readonly reason?: string } | undefined>>;
     /** Optional target platform entry path opened by the panel's `@choose` handler; disables row activation and pointer styling when unopenable. */
     rowOpenEntryPath?: string | null;
   }>(),
@@ -516,7 +515,6 @@ const props = withDefaults(
     checkDisabledWhen: undefined,
     rowActionIconVariant: undefined,
     metaField: undefined,
-    localRowActionAvailability: undefined,
     rowOpenEntryPath: undefined,
   },
 );
@@ -923,8 +921,13 @@ function columnCellSlot(columnKey: string): Slot | null {
 function columnStyle(column: ObjectListColumn): Record<string, string | undefined> {
   return {
     width: formatColumnLength(column.width),
-    minWidth: formatColumnLength(column.minWidth),
+    minWidth: formatColumnLength(column.minWidth ?? column.width),
     textAlign: column.align,
+  };
+}
+function columnContentStyle(column: ObjectListColumn): Record<string, string | undefined> {
+  return {
+    justifyContent: column.align,
   };
 }
 const actionColumnHeader = computed(() => {
@@ -3825,6 +3828,12 @@ function markRowActionBusy(busyKey: string, busy: boolean, isWrite = false) {
   }
 }
 
+const localRowActionAvailabilityReasons = useOperationAvailabilityMap(() =>
+  (props.rowActions?.items ?? []).flatMap((item) =>
+    item.kind === "local" && item.availabilityOperation ? [item.availabilityOperation] : [],
+  ),
+);
+
 function resolvedRowActionsFor(row: PlatformObjectRecord): readonly ResolvedRowActionItem[] {
   const config = props.rowActions;
   if (!config || config.items.length === 0) return [];
@@ -3877,9 +3886,9 @@ function resolvedRowActionsFor(row: PlatformObjectRecord): readonly ResolvedRowA
       return;
     }
     if (item.openEntryPath && !canOpen(item.openEntryPath)) return;
-    const localState = props.localRowActionAvailability?.[item.id];
-    const localReason = localState?.reason?.trim() || undefined;
-    const localDisabled = Boolean(localState?.disabled) || Boolean(localReason);
+    const localReason = item.availabilityOperation
+      ? localRowActionAvailabilityReasons.value[item.availabilityOperation]
+      : undefined;
     const label = item.labelKey ? panel.t(item.labelKey) : item.label ?? item.id;
     resolved.push({
       key: `local:${item.id}:${index}`,
@@ -3892,7 +3901,7 @@ function resolvedRowActionsFor(row: PlatformObjectRecord): readonly ResolvedRowA
       active: item.active,
       busy: isRowActionBusy(row, item.id),
       tone: item.tone ?? "default",
-      disabled: disabledByCondition || localDisabled,
+      disabled: disabledByCondition || Boolean(localReason),
       reason: localReason,
     });
   });
@@ -4210,7 +4219,7 @@ async function executeRowOperation(
     ) => {
       if (answer.decision === "cancel" || !answer.response) return undefined;
       const answered = answer.response.kind === "dispatched" ? answer.response.outcome : undefined;
-      if (answered?.kind === "refusal" && Boolean(answered.code) && !answered.errors?.length) {
+      if (isTopLevelRefusal(answered)) {
         setRowOpState(rowIdKey, operationName, { running: false });
         panel.notify({ kind: "error", text: saidRowOp(answered) });
         emit("operation-done", operationName, answered, ref);
@@ -4222,7 +4231,7 @@ async function executeRowOperation(
         named: answer.named,
       });
       if (answered?.kind === "success") {
-        panel.notify({ kind: "success", text: saidRowOp(answered) });
+        panel.notify({ kind: answered.tone ?? "success", text: saidRowOp(answered) });
       } else {
         if (effectiveRowResultDisplay.value === "expand") {
           expandRowKey(rowIdKey);
@@ -4921,7 +4930,7 @@ defineExpose({
     </div>
     <div
       v-else-if="isCards && listResult.status === 'loading'"
-      class="sdk-object-list-cards sdk-object-list-cards-loading"
+      class="sdk-card-grid sdk-object-list-cards sdk-object-list-cards-loading"
       aria-busy="true"
     >
       <el-skeleton
@@ -5106,7 +5115,7 @@ defineExpose({
                     :style="columnStyle(column)"
                     :title="cellTitle(entry.row, column)"
                   >
-                    <div class="sdk-object-list-td-body" :class="{ 'has-draft-dot': colIndex === 0 && hasRowDraft(entry.row) }">
+                    <div class="sdk-object-list-td-body" :class="{ 'has-draft-dot': colIndex === 0 && hasRowDraft(entry.row) }" :style="columnContentStyle(column)">
                       <span
                         v-if="colIndex === 0 && hasRowDraft(entry.row)"
                         class="sdk-object-list-draft-dot"
@@ -5216,7 +5225,7 @@ defineExpose({
                         </template>
                       </span>
                       <template v-else-if="column.kind === 'time'">{{ timeColumnText(entry.row, column) || columnEmpty(column) }}</template>
-                      <div v-else class="sdk-object-list-cell" :class="{ 'has-icon': Boolean(columnIconName(entry.row, column)) }">
+                      <div v-else class="sdk-object-list-cell" :class="{ 'has-icon': Boolean(columnIconName(entry.row, column)) }" :style="columnContentStyle(column)">
                         <span v-if="columnIconName(entry.row, column)" class="sdk-object-list-cell-icon" :data-icon="columnIconName(entry.row, column)" aria-hidden="true">
                           <component :is="appIcon(columnIconName(entry.row, column)!)" :size="16" :stroke-width="1.75" />
                         </span>
@@ -5334,7 +5343,7 @@ defineExpose({
                       </template>
                     </span>
                     <template v-else-if="column.kind === 'time'">{{ timeColumnText(entry.row, column) || columnEmpty(column) }}</template>
-                    <div v-else class="sdk-object-list-cell" :class="{ 'has-icon': Boolean(columnIconName(entry.row, column)) }">
+                    <div v-else class="sdk-object-list-cell" :class="{ 'has-icon': Boolean(columnIconName(entry.row, column)) }" :style="columnContentStyle(column)">
                       <span v-if="columnIconName(entry.row, column)" class="sdk-object-list-cell-icon" :data-icon="columnIconName(entry.row, column)" aria-hidden="true">
                         <component :is="appIcon(columnIconName(entry.row, column)!)" :size="16" :stroke-width="1.75" />
                       </span>
@@ -5749,7 +5758,7 @@ defineExpose({
         v-else-if="isCards"
         ref="scrollContainerRef"
         :role="rowSelectable ? 'listbox' : undefined"
-        class="sdk-object-list-cards"
+        class="sdk-card-grid sdk-object-list-cards"
         :data-virtualized="isVirtualized ? 'true' : undefined"
         @scroll="onContainerScroll"
       >
@@ -7560,12 +7569,8 @@ defineExpose({
   color: var(--el-color-danger-text, var(--el-color-danger));
 }
 .sdk-object-list-cards {
-  align-content: start;
-  display: grid;
   flex: 1 1 auto;
-  gap: var(--spacing-md);
   grid-auto-rows: max-content;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr));
   min-height: 0;
   overflow-y: auto;
 }
@@ -8261,3 +8266,5 @@ mark {
   cursor: default;
 }
 </style>
+
+<style scoped src="./card-grid.css"></style>

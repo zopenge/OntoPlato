@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AGENT_EXECUTION_HEADER } from "@ontomato/contracts/agent-runtime-business-callbacks";
+import { PREVIEW_WRITE_FORBIDDEN } from "@ontomato/contracts/execution-context";
 import type { WorkspaceFile } from "@ontomato/contracts/workspaces";
+import {
+  APPLICATION_ASSET_MAX_FILE_BYTES,
+  APPLICATION_ASSET_MAX_TOTAL_BYTES,
+} from "@ontomato/contracts/application-assets";
 import {
   APPLICATION, APPLICATION_CREATE_DRAFT, APPLICATION_DELETE_DRAFT, APPLICATION_PUBLISH_BUILDER_SOURCE,
   APPLICATION_RESTORE_SOURCE_COMMIT, APPLICATION_ROLLBACK_BUILDER_RELEASE, APPLICATION_SYNC_BUILDER_SOURCE,
-  APPLICATION_UPDATE_BUILDER_META,
+  APPLICATION_UPDATE_BUILDER_META, APPLICATION_UPLOAD_BUILDER_ASSET,
 } from "@ontomato/contracts/platform-object-types";
 import { panelRecordListSchema, panelRecordSchema } from "@ontomato/contracts/panel-projection";
 import { isApplicationPanelUse, type ProductPanelInput, type ProductProjectionInput } from "@ontomato/contracts/product-panels";
-import { en } from "../../../i18n/locales/en";
 import { RuntimeClient } from "../../../infrastructure/agent-runtime/client";
 import { findCurrentProduct, findCurrentProducts, type CurrentProductRow } from "../../../infrastructure/product-current";
 import { backendDelete, backendGet, backendPost, backendPut } from "../../../utils/backend-client";
@@ -21,6 +26,7 @@ import { clearProductStorageCache } from "../../../infrastructure/product-storag
 import { notifyProductDefinitionChanged } from "../../product-panels/definition-stream";
 import type { applicationCatalogueClient } from "../../product-panels/application-catalogue";
 import { panelServerOperation, registeredPanelOperation, type PanelOperationHost } from "../../product-panels/server-operations";
+import * as componentPackagesStore from "../../component-packages/store";
 import { ApplicationBuilderReadAdapter, applicationBuilderPanelDataReadRegistrations } from "../application-panel-reads";
 import { appBuilderProjectStore, type AppBuilderProjectRow, type AppBuilderReleaseRow, type OwnedResourceKind } from "../project-store";
 import { applicationAssetsStore, type ApplicationAssetRecord } from "../../application-assets/store";
@@ -33,6 +39,36 @@ import {
 } from "../project-service";
 import { decodeFileText, parseApplicationSource, serializeApplicationSource, type ApplicationSourceManifest } from "../source-codec";
 
+vi.mock("../sdk", async original => ({
+  ...(await original<typeof import("../sdk")>()),
+  readCurrentAppSdkComponents: async () => ({
+    version: "1.0.0",
+    digest: "d".repeat(64),
+    catalogue: {
+      version: "1.0.0",
+      components: [
+        {
+          componentId: "ObjectSummary",
+          module: "@ontomato/sdk/base",
+          exportName: "ObjectSummary",
+          role: "presentation" as const,
+          meaning: "Summary",
+          data: {},
+          ports: { props: [], events: [], slots: [] },
+        },
+        {
+          componentId: "ObjectList",
+          module: "@ontomato/sdk/base",
+          exportName: "ObjectList",
+          role: "control" as const,
+          meaning: "List",
+          data: { rows: { results: ["panelRecordQuery", "panelRecordList"], required: false } },
+          ports: { props: [], events: [], slots: [] },
+        },
+      ],
+    },
+  }),
+}));
 vi.mock("../../skills/registry-manager", () => ({ skillRegistryManager: {} }));
 vi.mock("../../../infrastructure/postgres", async original => ({
   ...await original<typeof import("../../../infrastructure/postgres")>(),
@@ -109,6 +145,7 @@ function application(appId: string): ApplicationSourceManifest {
   };
 }
 const apps = new Map<string, ApplicationSourceManifest>();
+const managedApps = new Set<string>();
 const projects = new Map<string, AppBuilderProjectRow>();
 const claims = { panel: new Map<string, string>(), projection: new Map<string, string>() };
 const current = { panel: new Map<string, CurrentProductRow>(), projection: new Map<string, CurrentProductRow>() };
@@ -160,7 +197,7 @@ function setResource(kind: OwnedResourceKind, id: string, definition: Record<str
 const request = vi.fn(async function (
   this: RuntimeClient, resource: string, method?: string, input?: unknown,
 ) {
-  const body = input as { name?: string; commit?: string; runId?: string; files?: WorkspaceFile[]; baseline?: WorkspaceFile[] } | undefined;
+  const body = input as { name?: string; commit?: string; runId?: string; files?: WorkspaceFile[]; file?: WorkspaceFile; baseline?: WorkspaceFile[] } | undefined;
   const url = new URL(resource, "http://runtime.test");
   if (url.pathname === "/v1/workspaces/states") {
     const { workspaces: targets } = input as { workspaces: Array<{ id: string; owner: string }> };
@@ -205,6 +242,22 @@ const request = vi.fn(async function (
     ws.commits.set(ws.head, ws.working);
     return { commit: ws.head };
   }
+  if (action === "files" && method === "POST") {
+    if (ws.activeRunCount > 0) throw new HttpError(409, "Workspace has an active run", "WORKSPACE_BUSY");
+    const uploaded = body!.file!;
+    const byteSize = (file: WorkspaceFile) =>
+      file.encoding === "base64" ? Buffer.from(file.content, "base64").byteLength : Buffer.byteLength(file.content);
+    const size = byteSize(uploaded);
+    const nextWorking = [...ws.working.filter(f => f.path !== uploaded.path), uploaded];
+    const total = nextWorking.reduce((sum, file) => sum + byteSize(file), 0);
+    if (size > APPLICATION_ASSET_MAX_FILE_BYTES || total > APPLICATION_ASSET_MAX_TOTAL_BYTES) {
+      throw new HttpError(413, "Workspace size limit exceeded", "SOURCE_TOO_LARGE");
+    }
+    ws.working = nextWorking;
+    ws.head = nextCommit();
+    ws.commits.set(ws.head, [...ws.working]);
+    return { commit: ws.head, path: uploaded.path, size };
+  }
   if (action === "import") {
     if (ws.activeRunCount > 0) throw new HttpError(409, "Workspace has an active run", "WORKSPACE_BUSY");
     let baselineCommit: string | undefined;
@@ -221,7 +274,12 @@ const request = vi.fn(async function (
   const files = ref ? ws.commits.get(ref) : ws.working;
   if (!files) throw new Error("Unexpected commit");
   if (action === "export") return { commit: ref, files };
-  if (action === "tree") return { files: files.map(file => ({ path: file.path, size: file.content.length })) };
+  if (action === "tree") return {
+    files: files.map(file => ({
+      path: file.path,
+      size: file.encoding === "base64" ? Buffer.from(file.content, "base64").byteLength : Buffer.byteLength(file.content),
+    })),
+  };
   return { id, name: ws.name, headCommit: ws.head, activeRunCount: ws.activeRunCount, createdAt: date.toISOString(), updatedAt: date.toISOString() };
 });
 
@@ -383,6 +441,17 @@ beforeEach(() => {
         }));
       return answer({ items, total: items.length });
     }
+    if (url.pathname === "/internal/product-storage/policy-catalog") {
+      const { domainId } = values as { domainId: string };
+      const toItems = (map: Map<string, CurrentProductRow>) => [...map.values()]
+        .filter(row => row.domainId === domainId)
+        .map(row => ({
+          id: row.id,
+          label: typeof row.definition.name === "string" && row.definition.name.trim() ? row.definition.name.trim() : row.id,
+          ownerId: row.ownerId ?? owner.userId,
+        }));
+      return answer({ panels: toItems(current.panel), projections: toItems(current.projection), components: [] });
+    }
     if (url.pathname === "/internal/product-storage/get") {
       const { kind, domainId, ids } = values as { kind: "PANEL" | "PROJECTION"; domainId: string; ids: string[] };
       const map = kind === "PANEL" ? current.panel : current.projection;
@@ -429,7 +498,31 @@ beforeEach(() => {
       });
       return answer({ records });
     }
+    if (url.pathname.endsWith("/internal/product-storage/platform-component-packages/list")) {
+      return answer({ releases: [] });
+    }
+    if (url.pathname.endsWith("/internal/product-storage/platform-component-packages/get")) {
+      return answer({ release: null });
+    }
+    if (url.pathname.endsWith("/authorization/objects/read-ranges")) {
+      const { verbs } = values as { verbs: string[] };
+      return answer({
+        ranges: Object.fromEntries(verbs.map(verb => [verb, { authorId: owner.userId, objectIds: [], all: true }])),
+      });
+    }
+    if (url.pathname.endsWith("/entry-dependencies")) {
+      const { candidates } = values as { candidates: Array<{ entryId: string; roots: { panelIds: string[] } }> };
+      return answer({ success: true, data: { entries: candidates.map(({ entryId, roots }) => ({
+        entryKey: entryId,
+        dependencies: roots.panelIds.map(objectKey => ({ objectType: "PANEL", objectKey, verb: "USE" })),
+      })) } });
+    }
     const id = url.pathname.split("/").at(-2)!;
+    if (url.pathname.endsWith("/local-write")) {
+      if (!apps.has(id)) throw new HttpError(404, "Application not found", "NOT_FOUND");
+      if (managedApps.has(id)) throw new HttpError(409, "Transfer to local maintenance", "MARKET_INSTALLATION_MANAGED");
+      return { ...answer(null), status: 204 };
+    }
     const registration = values as ApplicationSourceManifest;
     if (url.pathname.endsWith("/entry-resolution")) {
       const uses = registration.panelUses;
@@ -728,6 +821,43 @@ it("publishes only committed content even while conversations are running and ne
   expect((preparedCall.input.values as Record<string, unknown>).commit).toBe(committed);
   expect(workspace.head).toBe(committed);
   expect(request.mock.calls.some(([path]) => String(path).endsWith("/commit"))).toBe(false);
+});
+
+it("freezes HEAD, publishes, and rolls back when dispatched with App Builder preview execution credentials", async () => {
+  published("app-builder-preview");
+  const project = await ensureMaterializedWorkspace(owner, credentials, "app-builder-preview");
+  const workspace = workspaces.get(project.workspaceId)!;
+  const firstCommit = workspace.head;
+  const secondCommit = nextCommit();
+  workspace.working = [...workspace.working, { path: "notes/v2.md", encoding: "utf8", content: "v2" }];
+  workspace.commits.set(secondCommit, workspace.working);
+  workspace.head = secondCommit;
+
+  const previewCredentials = { ...credentials, executionKind: "preview" as const };
+  const publishOp = panelServerOperation(APPLICATION_PUBLISH_BUILDER_SOURCE);
+  if (publishOp.kind !== "form.save") throw new Error("Expected a form save");
+  const preparedCall = await publishOp.prepareCall!(
+    { initiator: { owner, credentials }, executor: { owner, credentials: previewCredentials }, locale: "en" } as PanelOperationHost,
+    { target: { kind: "draft" }, input: { values: { appId: "app-builder-preview", icon: "box" }, submittedFields: [] } },
+    { agentRun: { runId: randomUUID(), sessionId: randomUUID(), toolCallId: "tc-preview-1" } },
+  );
+  expect((preparedCall.input.values as Record<string, unknown>).commit).toBe(secondCommit);
+
+  const previewAgentCredentials = { ...previewCredentials, headers: { [AGENT_EXECUTION_HEADER]: randomUUID() } };
+  await expect(publishApplicationBuilderSource(owner, previewAgentCredentials, "app-builder-preview", { commit: secondCommit }))
+    .rejects.toMatchObject({ status: 422, code: PREVIEW_WRITE_FORBIDDEN });
+
+  const firstRelease = await publishApplicationBuilderSource(owner, previewCredentials, "app-builder-preview", { commit: firstCommit });
+  const secondRelease = await publishApplicationBuilderSource(owner, previewCredentials, "app-builder-preview", { commit: secondCommit });
+  expect(firstRelease).toMatchObject({ appId: "app-builder-preview", commit: firstCommit });
+  expect(secondRelease).toMatchObject({ appId: "app-builder-preview", commit: secondCommit });
+
+  await expect(rollbackApplicationBuilderRelease(owner, previewAgentCredentials, "app-builder-preview", firstRelease.releaseId))
+    .rejects.toMatchObject({ status: 422, code: PREVIEW_WRITE_FORBIDDEN });
+
+  const rolledBack = await rollbackApplicationBuilderRelease(owner, previewCredentials, "app-builder-preview", firstRelease.releaseId);
+  expect(rolledBack).toMatchObject({ appId: "app-builder-preview", commit: firstCommit });
+  expect(projects.get("app-builder-preview")!.lastSyncedCommit).toBe(firstCommit);
 });
 
 it("publishes a source tree from the CLI as a new commit of the builder project it creates from the live application", async () => {
@@ -1273,6 +1403,7 @@ it("registers every builder write on the application type so the action director
   for (const handlerRef of [
     APPLICATION_CREATE_DRAFT, APPLICATION_UPDATE_BUILDER_META, APPLICATION_DELETE_DRAFT, APPLICATION_RESTORE_SOURCE_COMMIT,
     APPLICATION_SYNC_BUILDER_SOURCE, APPLICATION_PUBLISH_BUILDER_SOURCE, APPLICATION_ROLLBACK_BUILDER_RELEASE,
+    APPLICATION_UPLOAD_BUILDER_ASSET,
   ]) {
     const registration = registeredPanelOperation(handlerRef)!;
     expect(registration).toMatchObject({
@@ -1433,4 +1564,271 @@ it("counts the conversations running beside the viewer's own session", async () 
   await expect(readOtherActiveRunCount(owner, detail, null)).resolves.toBe(2);
   await expect(readOtherActiveRunCount(owner, { ...detail, activeRunCount: 0 }, "viewer-session")).resolves.toBe(0);
   expect(viewer).toHaveBeenCalledTimes(4);
+});
+
+it("refuses preview and publish for an invalid component reference", async () => {
+  const draft = await createDraftProject(owner, credentials, { name: "Imported Draft" });
+  const ws = workspaces.get(draft.workspaceId)!;
+  const baseFiles = serializeApplicationSource({
+    kind: "panel",
+    appId: draft.appId,
+    application: application(draft.appId),
+    panels: [{ id: panelId, revision: 1, input: originalPanel }],
+    projections: [{ id: projectionId, revision: 1, input: projection }],
+    assets: [],
+  }).map(file => {
+    if (file.path === `projections/${projectionId}.json`) {
+      const parsed = JSON.parse(decodeFileText(file));
+      parsed.componentId = "invalid component id";
+      return { ...file, encoding: "utf8" as const, content: JSON.stringify(parsed, null, 2) };
+    }
+    return file;
+  });
+  const commit = nextCommit();
+  ws.commits.set(commit, baseFiles);
+  ws.head = commit;
+  ws.working = baseFiles;
+
+  await expect(
+    readApplicationPreviewDescriptor(owner, { ...credentials, locale: "zh-CN" }, draft.appId, { ref: "working" }),
+  ).rejects.toThrow();
+
+  await expect(
+    publishApplicationBuilderSource(owner, { ...credentials, locale: "zh-CN" }, draft.appId, { commit }),
+  ).rejects.toMatchObject({ status: 400, code: "APPLICATION_SOURCE_INVALID" });
+});
+
+it("forwards packaged manifest.components to readPanelDomainComponents in strict mode so preview carries package authorization", async () => {
+  const pkgRelease: Awaited<ReturnType<typeof componentPackagesStore.listComponentPackages>>[number] = {
+    name: "charts",
+    version: "1.0.0",
+    author: "Charts Team",
+    digest: "b".repeat(64),
+    artifactRoot: "/tmp/charts",
+    entries: { "charts/status-pill": "status-pill.js" },
+    components: [{
+      componentId: "charts:StatusPill",
+      role: "presentation",
+      meaning: "Status pill",
+      module: "charts/status-pill",
+      exportName: "StatusPill",
+      ports: { props: [], events: [], slots: [] },
+    }],
+  };
+  const listSpy = vi.spyOn(componentPackagesStore, "listComponentPackages").mockResolvedValue([pkgRelease]);
+  const readSpy = vi.spyOn(componentPackagesStore, "readComponentPackage").mockResolvedValue(pkgRelease);
+  try {
+    const draft = await createDraftProject(owner, credentials, { name: "Packaged Slot Preview" });
+    const ws = workspaces.get(draft.workspaceId)!;
+    const panelWithPkgSlot: ProductPanelInput = {
+      ...originalPanel,
+      manifest: {
+        ...originalPanel.manifest,
+        components: { "status-pill": "charts:StatusPill" },
+      },
+      content: {
+        ...originalPanel.content,
+        html: "<section><status-pill /></section>\n",
+      },
+    };
+    ws.working = serializeApplicationSource({
+      kind: "panel",
+      appId: draft.appId,
+      application: {
+        ...application(draft.appId),
+        delivery: { panels: [panelId], projections: [projectionId], packages: ["charts"], agents: [], skills: [] },
+      },
+      panels: [{ id: panelId, revision: 1, input: panelWithPkgSlot }],
+      projections: [{ id: projectionId, revision: 1, input: projection }],
+      assets: [],
+    });
+
+    const preview = await readApplicationPreviewDescriptor(owner, credentials, draft.appId, { ref: "working" });
+    expect(preview.kind).toBe("panel");
+    if (preview.kind === "panel") {
+      expect(preview.candidate.domainComponents).toEqual({
+        "charts:StatusPill": { componentId: "charts:StatusPill", packageRef: "charts" },
+      });
+    }
+  } finally {
+    listSpy.mockRestore();
+    readSpy.mockRestore();
+  }
+});
+
+it("uploads validated static assets into assets/ via APPLICATION_UPLOAD_BUILDER_ASSET and returns localized refusals", async () => {
+  acceptCurrentProductSaves();
+  const pngV1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0xff, 0xfe]);
+  const pngV2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x02, 0xaa, 0xbb]);
+
+  const uploadOp = panelServerOperation(APPLICATION_UPLOAD_BUILDER_ASSET);
+  if (uploadOp.kind !== "action" || uploadOp.effect !== "write" || uploadOp.batch || uploadOp.targetInput !== "app") {
+    throw new Error("Expected targeted uploadBuilderAsset action");
+  }
+  expect(uploadOp.uploads).toEqual([
+    expect.objectContaining({
+      input: "/file",
+      maxBytes: APPLICATION_ASSET_MAX_FILE_BYTES,
+      accept: expect.arrayContaining([
+        { extension: ".png", mime: "image/png" },
+        { extension: ".jpg", mime: "image/jpeg" },
+        { extension: ".jpeg", mime: "image/jpeg" },
+        { extension: ".webp", mime: "image/webp" },
+        { extension: ".gif", mime: "image/gif" },
+        { extension: ".webm", mime: "video/webm" },
+      ]),
+    }),
+  ]);
+
+  const appId = "app-direct-upload";
+  published(appId);
+  const zhCredentials = { ...credentials, locale: "zh-CN" };
+  const zhHost = { initiator: { owner, credentials: zhCredentials }, executor: { owner, credentials: zhCredentials }, locale: "zh-CN" } as PanelOperationHost;
+  const target = { kind: "object" as const, objectType: APPLICATION, primaryKey: appId };
+
+  // Uploading on an unmaterialized published app lazily materializes and writes assets/hero.png.
+  const firstUpload = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "hero.png", mime: "image/png", size: pngV1.byteLength, bytes: pngV1 } },
+    randomUUID(),
+  );
+  expect(firstUpload).toMatchObject({
+    kind: "success",
+    data: { path: "assets/hero.png", size: pngV1.byteLength, mime: "image/png" },
+    message: "已上传「assets/hero.png」。",
+    affected: { objects: [{ objectType: APPLICATION, primaryKey: appId }], objectTypes: [APPLICATION] },
+  });
+
+  const project = await appBuilderProjectStore.findByAppId(owner.domainId, appId);
+  const ws = workspaces.get(project!.workspaceId)!;
+  expect(ws.working.find(f => f.path === "assets/hero.png")?.content).toBe(pngV1.toString("base64"));
+
+  // Spoofed magic bytes (SVG renamed to .png) -> localized Tier-2 refusal.
+  const spoofed = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "fake.png", mime: "image/png", size: 11, bytes: Buffer.from("<svg></svg>") } },
+    randomUUID(),
+  );
+  expect(spoofed).toMatchObject({
+    kind: "refusal",
+    code: "ASSET_CONTENT_MISMATCH",
+    message: expect.stringContaining("内容与扩展名不匹配"),
+  });
+
+  // Unsupported extension (.svg) -> localized Tier-2 refusal.
+  const unsupported = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "icon.svg", mime: "image/svg+xml", size: 11, bytes: Buffer.from("<svg></svg>") } },
+    randomUUID(),
+  );
+  expect(unsupported).toMatchObject({
+    kind: "refusal",
+    code: "UNSUPPORTED_ASSET_TYPE",
+    message: expect.stringContaining("不支持的静态资源类型"),
+  });
+
+  // Single file > 8 MiB -> localized Tier-2 refusal.
+  const oversized = Buffer.alloc(APPLICATION_ASSET_MAX_FILE_BYTES + 1);
+  pngV1.copy(oversized);
+  const tooLargeSingle = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "huge.png", mime: "image/png", size: oversized.byteLength, bytes: oversized } },
+    randomUUID(),
+  );
+  expect(tooLargeSingle).toMatchObject({
+    kind: "refusal",
+    code: "ASSET_FILE_TOO_LARGE",
+    message: expect.stringContaining("8 MiB"),
+  });
+
+  // Total application source > 20 MiB -> localized Tier-2 refusal.
+  const bigChunk = Buffer.alloc(APPLICATION_ASSET_MAX_FILE_BYTES);
+  pngV1.copy(bigChunk);
+  ws.working = [
+    ...ws.working,
+    { path: "assets/chunk-1.png", encoding: "base64", content: bigChunk.toString("base64") },
+    { path: "assets/chunk-2.png", encoding: "base64", content: bigChunk.toString("base64") },
+  ];
+  const overflowChunk = Buffer.alloc(APPLICATION_ASSET_MAX_TOTAL_BYTES - 2 * APPLICATION_ASSET_MAX_FILE_BYTES + 1);
+  pngV1.copy(overflowChunk);
+  const tooLargeTotal = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "overflow.png", mime: "image/png", size: overflowChunk.byteLength, bytes: overflowChunk } },
+    randomUUID(),
+  );
+  expect(tooLargeTotal).toMatchObject({
+    kind: "refusal",
+    code: "SOURCE_TOTAL_TOO_LARGE",
+    message: expect.stringContaining("20 MiB"),
+  });
+
+  // Busy workspace -> localized Tier-2 refusal.
+  ws.working = ws.working.filter(f => !f.path.startsWith("assets/chunk-"));
+  ws.activeRunCount = 1;
+  const busyResult = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "hero.png", mime: "image/png", size: pngV2.byteLength, bytes: pngV2 } },
+    randomUUID(),
+  );
+  expect(busyResult).toMatchObject({
+    kind: "refusal",
+    code: "WORKSPACE_BUSY",
+    message: expect.stringContaining("正在修改这个应用"),
+  });
+
+  // Idle workspace -> overwrite v2 succeeds, then publish v2 and rollback to v1 preserves asset versions.
+  ws.activeRunCount = 0;
+  ws.working = ws.working.map(file => file.path === panelPath
+    ? { ...file, encoding: "utf8" as const, content: `<div id="app"><img src="app-asset:assets/hero.png" /></div>\n` }
+    : file);
+  const commitV1 = nextCommit();
+  ws.commits.set(commitV1, [...ws.working]);
+  ws.head = commitV1;
+  const relV1 = await publishApplicationBuilderSource(owner, credentials, appId, { commit: commitV1 });
+  expect(appAssets.get(appId)?.find(a => a.path === "assets/hero.png")?.bytes.equals(pngV1)).toBe(true);
+
+  const secondUpload = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: "hero.png", mime: "image/png", size: pngV2.byteLength, bytes: pngV2 } },
+    randomUUID(),
+  );
+  expect(secondUpload).toMatchObject({ kind: "success", data: { path: "assets/hero.png", size: pngV2.byteLength } });
+  if (secondUpload.kind !== "success") throw new Error("Expected second upload to succeed");
+  const commitV2 = (secondUpload.data as { commit: string }).commit;
+  await publishApplicationBuilderSource(owner, credentials, appId, { commit: commitV2 });
+  expect(appAssets.get(appId)?.find(a => a.path === "assets/hero.png")?.bytes.equals(pngV2)).toBe(true);
+
+  await rollbackApplicationBuilderRelease(owner, credentials, appId, relV1.releaseId);
+  expect(appAssets.get(appId)?.find(a => a.path === "assets/hero.png")?.bytes.equals(pngV1)).toBe(true);
+
+  // Legal long filename (200 chars) succeeds without exceeding workspace commit message length limit.
+  const longName = `${"a".repeat(196)}.png`;
+  const longUpload = await uploadOp.execute(
+    zhHost,
+    target,
+    { file: { name: longName, mime: "image/png", size: pngV1.byteLength, bytes: pngV1 } },
+    randomUUID(),
+  );
+  expect(longUpload).toMatchObject({ kind: "success", data: { path: `assets/${longName}` } });
+});
+
+it("refuses managed workspace editing and CLI publication before touching the workspace", async () => {
+  const appId = "app-managed";
+  published(appId);
+  managedApps.add(appId);
+
+  await expect(ensureMaterializedWorkspace(owner, credentials, appId))
+    .rejects.toMatchObject({ code: "MARKET_INSTALLATION_MANAGED" });
+  await expect(publishApplicationSourceFiles(owner, credentials, appId, []))
+    .rejects.toMatchObject({ code: "MARKET_INSTALLATION_MANAGED" });
+  await expect(publishApplicationBuilderSource(owner, credentials, appId, {}))
+    .rejects.toMatchObject({ code: "MARKET_INSTALLATION_MANAGED" });
+  expect(projects.has(appId)).toBe(false);
 });

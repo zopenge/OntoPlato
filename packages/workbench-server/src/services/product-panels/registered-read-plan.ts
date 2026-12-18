@@ -12,10 +12,10 @@ import { createLogger } from "../../logging/logger";
 import { personalEntry, withPanelReadRegistration } from "./application-use";
 import {
   effectiveInputs, panelMemberReadRefusal, panelReadUseCollector, prepareProjectionDataRead, projectionDataReadOutcome, resolveReadMember,
-  rowFallbackClassName,
+  resolveStagedReadParameters, rowFallbackClassName,
 } from "./data-reads";
 import { locateViaJava, readViaJava, stableJson, type JavaBatchRead, type JavaPanelLocateRef } from "./java-panel-reads";
-import { PanelReadBatchCache } from "./member-path";
+import { PanelReadBatchCache, type PanelPlacementPolicy } from "./member-path";
 import { planRowOperations } from "./operation-availability";
 import { boundProjectionOperations } from "./operation-bindings";
 import {
@@ -98,7 +98,13 @@ function planOwnerDataRead(
 /** Build the execution plan only after the entry owner has authenticated this request and returned its facts. */
 export async function prepareRegisteredDataReads(
   credentials: AssistantCredentials, reads: readonly ProductPanelReadRequest[],
-  { location, owner }: { location?: RegisteredReadLocation; owner?: ProductOwner } = {},
+  { location, owner, shared = false, placementPolicy, includeRowOperations = true }: {
+    location?: RegisteredReadLocation;
+    owner?: ProductOwner;
+    shared?: boolean;
+    includeRowOperations?: boolean;
+    placementPolicy?: PanelPlacementPolicy;
+  } = {},
 ) {
   const refs = [...new Map(reads.flatMap(request => {
     const { source } = request;
@@ -115,7 +121,10 @@ export async function prepareRegisteredDataReads(
     if (item.kind === "error") throw new HttpError(item.status, item.error, item.code);
     return item;
   };
-  const cache = new PanelReadBatchCache(viewer, credentials, async source => personalEntry(withPanelReadRegistration(lookup(source).entry), viewer));
+  const cache = new PanelReadBatchCache(viewer, credentials, async source =>
+    personalEntry(withPanelReadRegistration(lookup(source).entry), viewer, credentials),
+    placementPolicy,
+  );
   const plans = await Promise.all(reads.map(async request => {
     const { source } = request;
     const direct = source.kind === "candidate" || source.kind === "app-candidate";
@@ -144,6 +153,7 @@ export async function prepareRegisteredDataReads(
         previewScope = stableJson([source, panelId, resolved.projection.id]);
       }
     } catch (error) {
+      if (shared && error instanceof HttpError && error.status === 401) throw error;
       return { ok: false as const, result: preparationFailure(error, direct), ...(direct ? {} : { read: path() }) };
     }
     try {
@@ -159,8 +169,9 @@ export async function prepareRegisteredDataReads(
         };
       }
       const prepared = await prepareProjectionDataRead(credentials, placement, request.dataName, resolved.inputs,
-        request.runtimeParams, "component" in resolved ? resolved.component : undefined);
+        request.runtimeParams, "component" in resolved ? resolved.component : undefined, shared);
       const { selection, params, inputs, declaration } = prepared;
+      await resolveStagedReadParameters(viewer, credentials, request, placement, declaration, params);
       const registration = registrationFor(selection);
       const resultShape = platformReadResultShapes.get(declaration.result);
       if (!resultShape) {
@@ -176,7 +187,7 @@ export async function prepareRegisteredDataReads(
           read: path(),
         };
       }
-      const rows = declaration.result === "panelRecordList" || declaration.result === "panelRecordQuery"
+      const rows = includeRowOperations && (declaration.result === "panelRecordList" || declaration.result === "panelRecordQuery")
         ? await planRowOperations(boundProjectionOperations(placement.projection), inputs,
           { owner: viewer, credentials, locale: credentials.locale })
         : undefined;
@@ -184,6 +195,12 @@ export async function prepareRegisteredDataReads(
       const application = "entryApplication" in resolved ? resolved.entryApplication : entryApplication;
       const readContext: RegisteredDataReadContext = {
         owner: viewer, credentials, selection, params, inputs,
+        ...(shared && { shared: {
+          async readFact(call) {
+            const batch = await readViaJava(viewer, [{ ...admittedPath, ...javaReadItem({ call }) }], credentials);
+            return readyPayload(batch.results[0]).payload;
+          },
+        } }),
         entryApplication: application,
         projection: placement.projection, ...(location && { location }),
         // This cache belongs to one viewer and execution identity; scope the owner's key to its admitted placement.
@@ -197,6 +214,9 @@ export async function prepareRegisteredDataReads(
         rows: rows && { ...rows, rowType: rowFallbackClassName(placement.projection, request.dataName, declaration) },
       };
     } catch (error) {
+      if (shared && error instanceof HttpError && error.status === 401) throw error;
+      if (shared && error instanceof RegisteredDataReadFailure)
+        return { ok: false as const, result: error.response };
       // A path error must not disclose a definition that the reader cannot use.
       return { ok: false as const, result: preparationFailure(error), ...(direct ? {} : { read: path() }) };
     }

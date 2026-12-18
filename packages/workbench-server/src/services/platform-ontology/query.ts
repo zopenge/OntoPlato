@@ -232,7 +232,9 @@ function extractProjectionTargetBindings(projection: RawProductProjection): Extr
     }
   }
 
-  for (const { operation, target } of Object.values(def.operations ?? {})) {
+  for (const binding of Object.values(def.operations ?? {})) {
+    if (!("operation" in binding)) continue;
+    const { operation, target } = binding;
     if (operation.kind === "Action") {
       record({ className: ACTION, primaryKey: operation.id }, { operation: operation.id });
     } else if (operation.kind === "PlatformOperation") {
@@ -513,32 +515,6 @@ function policyGrantEdges(
     result.object.push({ from: policy, to: target, authorization });
   }
   return result;
-}
-
-export const policyCreateKindsSchema = z.array(z.object({ policyId: z.string().min(1), targetKind: z.string().min(1) }));
-
-/**
- * The class names one policy may create records of. The grant carries no target id because it allows
- * creating that class, so it is reported on the policy node rather than drawn as an edge.
- */
-function policyCreatableTypes(
-  grants: z.infer<typeof policyCreateKindsSchema>, policyId: string, locale: string | undefined,
-): string[] {
-  const types = new Set<string>();
-  for (const grant of grants) {
-    if (grant.policyId !== policyId) continue;
-    const className = POLICY_OBJECT_KINDS[grant.targetKind];
-    if (!className) continue;
-    types.add(tForLocale(locale, platformObjectTypes[className]!.labelKey!));
-  }
-  return [...types];
-}
-
-export function policyCreationDetail(
-  grants: z.infer<typeof policyCreateKindsSchema>, policyId: string, locale: string | undefined,
-): string | undefined {
-  const creatable = policyCreatableTypes(grants, policyId, locale);
-  if (creatable.length) return `${tForLocale(locale, "panels.platformOntology.policyCreates")}: ${creatable.join("、")}`;
 }
 
 type InstanceMetadata = Partial<Record<"description" | "status" | "version" | "enabled", string | number | boolean>>;
@@ -960,27 +936,20 @@ export function planPlatformOntologyInstanceDirectory(
     }
     case PERMISSION_POLICY: {
       const directory = { type, name: "instanceDirectory", parameters: {} };
-      const createKinds = { type, name: "instanceCreateKinds", parameters: { targetKinds: Object.keys(POLICY_OBJECT_KINDS) } };
       return {
-        facts: [{ call: directory }, { call: createKinds }],
+        facts: [{ call: directory }],
         async read(results) {
           const policies = results
             ? readOntologyOwnerFact(results[0], permissionPolicyDirectorySchema, directory.name)
             : await readers.permissionPolicies();
           if (!policies.ok) return policies;
-          const grants = results
-            ? readOntologyOwnerFact(results[1], policyCreateKindsSchema, createKinds.name)
-            : await readers.policyCreateKinds();
           return {
             ok: true,
-            data: policies.data.map((policy) => {
-              const detail = grants.ok ? policyCreationDetail(grants.data, policy.id, locale) : undefined;
-              return {
-                node: { className: PERMISSION_POLICY, primaryKey: policy.id },
-                label: policy.name,
-                ...(detail && { detail }),
-              };
-            }),
+            data: policies.data.map(policy => ({
+              node: { className: PERMISSION_POLICY, primaryKey: policy.id },
+              label: policy.name,
+            })),
+
           };
         },
       };

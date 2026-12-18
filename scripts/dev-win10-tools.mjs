@@ -146,7 +146,7 @@ export function checkWin10Tools(config) {
     return "Vite and tsx";
   });
   check("PI", "Run pnpm install --frozen-lockfile", () => {
-    const dir = join(root, "packages/agent-runtime/node_modules/@earendil-works/pi-coding-agent");
+    const dir = join(root, "packages/agent-runtime/src/adapters/pi/node_modules/@earendil-works/pi-coding-agent");
     const pkg = JSON.parse(readFileSync(requireFile(join(dir, "package.json")), "utf8"));
     const entry = requireFile(join(dir, pkg.main));
     // The PI adapter imports the bundled SDK next to the package entry point.

@@ -179,7 +179,12 @@ public class AgentRuntimeClient {
 
   public SkillVersion publishSkill(String correlation, Map<String, Object> skill,
       List<Map<String, String>> files) throws Exception {
-    var registered = json(null, correlation, "/v1/skills", "POST", Map.of("skill", skill, "files", files), null);
+    return publishSkill(null, correlation, skill, files);
+  }
+
+  public SkillVersion publishSkill(String domain, String correlation, Map<String, Object> skill,
+      List<Map<String, String>> files) throws Exception {
+    var registered = json(domain, correlation, "/v1/skills", "POST", Map.of("skill", skill, "files", files), null);
     String digest = registered.getString("digest");
     if (!skill.equals(registered.getJSONObject("skill")) || digest == null || !digest.matches("[a-f0-9]{64}"))
       throw new AgentHttpException(502, "DEPENDENCY_UNAVAILABLE", "Runtime returned an invalid published skill version");
@@ -270,23 +275,6 @@ public class AgentRuntimeClient {
     if (reasoningLevel != null && !reasoningLevel.isBlank()) body.put("reasoningLevel", reasoningLevel);
     if (preferLowestReasoning) body.put("preferLowestReasoning", true);
     var result = json(domain, correlation, "/v1/models/chat", "POST", body, null);
-    return result.getString("content");
-  }
-
-  /**
-   * One short completion with the domain default model. Used for lightweight guidance text,
-   * never for action generation: the model settings carry masked keys that the runtime restores.
-   */
-  public String modelText(String domain, String correlation, String prompt)
-      throws Exception {
-    JSONObject settings = json(domain, correlation, "/v1/models/settings", "GET", null, null);
-    String name = settings.getString("defaultModel");
-    JSONObject model = name == null ? null : settings.getJSONObject("models").getJSONObject(name);
-    if (model == null || !"chat".equals(model.getString("type")))
-      throw new AgentHttpException(422, "MODEL_NOT_CONFIGURED", "No domain default model is configured");
-    String connection = model.getString("connection");
-    var result = json(domain, correlation, "/v1/models/test", "POST", JSONObject.of("connectionName", connection,
-        "connection", settings.getJSONObject("connections").getJSONObject(connection), "model", model, "prompt", prompt), null);
     return result.getString("content");
   }
 

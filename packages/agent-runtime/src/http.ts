@@ -9,7 +9,10 @@ import { runtimeHistoryQuerySchema } from "@ontomato/contracts/agent-runtime-his
 import { correlationId, withServiceLogContext, updateServiceLogContext, getServiceLogContext, LogQueryError } from "@ontomato/service-logging";
 import { serviceLogIdentitySchema } from "@ontomato/contracts/service-logging";
 import { runtimeLogger, runtimeDiagnostic } from "./logging";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
 import express, {
   type Request,
   type Response,
@@ -38,6 +41,15 @@ import { runtimeEmbeddingsRequestSchema } from "@ontomato/contracts/runtime-embe
 import { litellmEntry } from "./model";
 import { SESSION_FILE_MAX_BYTES } from "@ontomato/contracts/session-file";
 import { USER_ATTACHMENT_MAX_BYTES, userAttachmentSchema } from "@ontomato/contracts/user-attachments";
+import {
+  ENGINE_PLUGIN_MAX_PACKAGE_BYTES,
+  RUNTIME_ENGINE_PLUGIN_PATHS,
+  enginePluginTransferQuerySchema,
+  enginePluginUninstallPreflightRequestSchema,
+  enginePluginUninstallRequestSchema,
+  type EnginePluginTransferQuery,
+} from "@ontomato/contracts/execution-engine-plugins";
+import { canManageEnginePlugins } from "./skills";
 
 const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 const maxSessionFileBase64Length = base64Length(SESSION_FILE_MAX_BYTES);
@@ -198,11 +210,192 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
         );
     }),
   );
+  // Skill packages hold up to 20 MiB raw bytes encoded as Base64 (~26.7 MiB) plus JSON metadata.
+  app.post(
+    "/v1/skills",
+    express.json({ limit: "36mb" }),
+    route(async (req, res) => {
+      const { host } = identity(req);
+      const domain =
+        typeof req.headers["x-domain-id"] === "string"
+          ? req.headers["x-domain-id"]
+          : undefined;
+      if (domain) runtime.assertDomainNotDeleting?.(domain);
+      res
+        .status(201)
+        .json(
+          await runtime.registry.register(
+            host,
+            domain,
+            req.body,
+          ),
+        );
+    }),
+  );
+  const requireEnginePluginsHost = (req: Request) => {
+    const ctx = identity(req);
+    if (!canManageEnginePlugins(ctx.host)) {
+      throw new RuntimeError(
+        403,
+        "FORBIDDEN",
+        "Execution engine plugin management capability is required",
+      );
+    }
+    return ctx;
+  };
+  const handleEnginePluginUpload = async <T>(
+    req: Request,
+    res: Response,
+    status: number,
+    handler: (tempFile: string, query: EnginePluginTransferQuery) => Promise<T>,
+  ): Promise<void> => {
+    requireEnginePluginsHost(req);
+    const contentType = (req.header("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+    if (contentType !== "application/zip" && contentType !== "application/octet-stream") {
+      throw new RuntimeError(
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Expected application/zip or application/octet-stream",
+      );
+    }
+    const declaredLength = req.header("content-length");
+    if (declaredLength !== undefined) {
+      const parsedLength = Number(declaredLength);
+      if (!Number.isFinite(parsedLength) || parsedLength < 0) {
+        throw new RuntimeError(400, "INVALID_REQUEST", "Invalid Content-Length header");
+      }
+      if (parsedLength > ENGINE_PLUGIN_MAX_PACKAGE_BYTES) {
+        throw new RuntimeError(
+          413,
+          "ENGINE_PLUGIN_TOO_LARGE",
+          `Execution engine plugin package exceeds the ${Math.round(ENGINE_PLUGIN_MAX_PACKAGE_BYTES / (1024 * 1024))} MiB size limit`,
+        );
+      }
+    }
+    const query = enginePluginTransferQuerySchema.parse(req.query);
+    const uploadDir = path.join(runtime.options.root, "engine-plugins", ".tmp");
+    await mkdir(uploadDir, { recursive: true, mode: 0o700 });
+    const tempFile = path.join(uploadDir, `upload-${randomUUID()}.zip`);
+    const writer = createWriteStream(tempFile, { flags: "wx", mode: 0o600 });
+    let writeError: Error | null = null;
+    writer.on("error", (error) => {
+      writeError = error;
+    });
+    let result: T;
+    try {
+      let receivedBytes = 0;
+      for await (const rawChunk of req) {
+        if (writeError) throw writeError;
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
+        receivedBytes += chunk.byteLength;
+        if (receivedBytes > ENGINE_PLUGIN_MAX_PACKAGE_BYTES) {
+          throw new RuntimeError(
+            413,
+            "ENGINE_PLUGIN_TOO_LARGE",
+            `Execution engine plugin package exceeds the ${Math.round(ENGINE_PLUGIN_MAX_PACKAGE_BYTES / (1024 * 1024))} MiB size limit`,
+          );
+        }
+        if (!writer.write(chunk)) {
+          await new Promise<void>((resolve, reject) => {
+            const onDrain = () => {
+              writer.off("error", onError);
+              resolve();
+            };
+            const onError = (error: Error) => {
+              writer.off("drain", onDrain);
+              reject(error);
+            };
+            writer.once("drain", onDrain);
+            writer.once("error", onError);
+          });
+        }
+      }
+      if (writeError) throw writeError;
+      if (!req.complete) {
+        throw new RuntimeError(400, "UPLOAD_ABORTED", "Package upload was interrupted before completion");
+      }
+      if (receivedBytes === 0) {
+        throw new RuntimeError(400, "INVALID_ENGINE_PLUGIN_PACKAGE", "Uploaded package body is empty");
+      }
+      await new Promise<void>((resolve, reject) => {
+        const onFinish = () => {
+          writer.off("error", onError);
+          resolve();
+        };
+        const onError = (error: Error) => {
+          writer.off("finish", onFinish);
+          reject(error);
+        };
+        writer.once("finish", onFinish);
+        writer.once("error", onError);
+        writer.end();
+      });
+      result = await handler(tempFile, query);
+    } finally {
+      if (!writer.closed) {
+        await new Promise<void>((resolve) => {
+          writer.once("close", resolve);
+          writer.destroy();
+        });
+      }
+      await rm(tempFile, { force: true }).catch(() => {});
+    }
+    res.status(status).json(result);
+  };
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.preflight,
+    route((req, res) =>
+      handleEnginePluginUpload(req, res, 200, (tempFile, query) =>
+        runtime.enginePlugins.preflight(tempFile, query),
+      ),
+    ),
+  );
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.stage,
+    route((req, res) =>
+      handleEnginePluginUpload(req, res, 201, (tempFile, query) =>
+        runtime.enginePlugins.stage(tempFile, query),
+      ),
+    ),
+  );
   app.use(express.json({ limit: "32mb" }));
+  app.get(
+    RUNTIME_ENGINE_PLUGIN_PATHS.runtime,
+    route(async (req, res) => {
+      requireEnginePluginsHost(req);
+      res.json(await runtime.enginePlugins.runtimeReport());
+    }),
+  );
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.uninstallPreflight,
+    route(async (req, res) => {
+      requireEnginePluginsHost(req);
+      res.json(
+        await runtime.enginePlugins.uninstallPreflight(
+          enginePluginUninstallPreflightRequestSchema.parse(req.body),
+        ),
+      );
+    }),
+  );
+  app.post(
+    RUNTIME_ENGINE_PLUGIN_PATHS.uninstall,
+    route(async (req, res) => {
+      requireEnginePluginsHost(req);
+      res.json(
+        await runtime.enginePlugins.uninstall(
+          enginePluginUninstallRequestSchema.parse(req.body),
+        ),
+      );
+    }),
+  );
   app.use("/v1/workspaces", workspaceRouter(runtime, req => scope(req).scope));
   app.get("/v1/logs", route(async (req, res) => {
     identity(req);
     res.json(await runtime.logs.query(req.query));
+  }));
+  app.get("/v1/engines", route(async (req, res) => {
+    identity(req);
+    res.json(runtime.options.engineRegistry.catalog());
   }));
   app.get("/health", (_req, res) => {
     res.json({ status: "ready" });
@@ -218,7 +411,10 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
       const result = config.type === "embedding"
         ? { type: "embedding" as const, dimensions: (await runtime.gateway.embeddings(lease, config.name, [prompt],
           config.dimensions!, controller.signal, "MODEL_TEST_FAILED")).dimensions }
-        : await runtime.gateway.chat(lease, config.name, prompt, ctx.correlationId, controller.signal);
+        : config.type === "rerank"
+          ? { type: "rerank" as const, ...await runtime.gateway.rerank(lease, config.name, prompt,
+            ["A relevant result about the requested topic.", "An unrelated document about another subject."], controller.signal, "MODEL_TEST_FAILED") }
+          : await runtime.gateway.chat(lease, config.name, prompt, ctx.correlationId, controller.signal);
       if (!controller.signal.aborted) res.json(result);
     } finally {
       await runtime.gateway.release(lease);
@@ -287,6 +483,18 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
       await runtime.gateway.release(lease);
     }
   }));
+  app.post("/v1/models/rerank", route(async (req, res) => {
+    const ctx = scope(req).scope;
+    const { query, documents } = z.object({ query: z.string().min(1), documents: z.array(z.string().min(1)).min(1).max(50) }).strict().parse(req.body);
+    const config = await runtime.models.resolveRerank(ctx.domainId);
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    const lease = await runtime.gateway.lease({ [config.name]: litellmEntry(config) });
+    try {
+      const results = await runtime.gateway.rerank(lease, config.name, query, documents, controller.signal);
+      if (!controller.signal.aborted) res.json(results);
+    } finally { await runtime.gateway.release(lease); }
+  }));
   /** A vector rebuild has no session: its lease lasts the batch, and is revoked when the batch ends or is cancelled. */
   app.post("/v1/models/embeddings", route(async (req, res) => {
     const config = await runtime.models.resolve(scope(req).scope.domainId, null, "embedding");
@@ -313,6 +521,23 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
   }));
   app.put("/v1/models/settings", route(async (req, res) => {
     res.json(await runtime.models.save(scope(req).scope.domainId, req.body));
+  }));
+  app.get("/v1/egress/policy", route(async (req, res) => {
+    res.json(await runtime.egress.getSnapshot(scope(req).scope.domainId));
+  }));
+  app.put("/v1/egress/policy", route(async (req, res) => {
+    res.json(await runtime.egress.saveDomainPolicy(scope(req).scope.domainId, req.body));
+  }));
+  app.post("/v1/egress/policy/validate", route(async (req, res) => {
+    scope(req);
+    const policy = runtime.egress.validateDomainPolicy(req.body);
+    res.json({ valid: true, policy });
+  }));
+  app.get("/v1/egress/records", route(async (req, res) => {
+    res.json(await runtime.egress.queryRecords(scope(req).scope.domainId, req.query));
+  }));
+  app.get("/v1/egress/records/:id", route(async (req, res) => {
+    res.json(await runtime.egress.getRecord(scope(req).scope.domainId, runtimeIdSchema.parse(req.params.id)));
   }));
   app.get("/v1/mcp/services/names", route(async (req, res) => {
     res.json(await runtime.mcp.options(scope(req).scope));
@@ -381,26 +606,6 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
         runtimeIdSchema.parse(req.params.id),
       );
       res.status(204).end();
-    }),
-  );
-  app.post(
-    "/v1/skills",
-    route(async (req, res) => {
-      const { host } = identity(req);
-      const domain =
-        typeof req.headers["x-domain-id"] === "string"
-          ? req.headers["x-domain-id"]
-          : undefined;
-      if (domain) runtime.assertDomainNotDeleting?.(domain);
-      res
-        .status(201)
-        .json(
-          await runtime.registry.register(
-            host,
-            domain,
-            req.body,
-          ),
-        );
     }),
   );
   app.get("/v1/history", route(async (req, res) => {
@@ -935,6 +1140,7 @@ export function createRuntimeHttp(runtime: AgentRuntime) {
                 ? "Invalid request"
                 : "Runtime request failed",
         },
+        ...(error instanceof RuntimeError && error.details !== undefined ? { details: error.details } : {}),
         correlationId: getServiceLogContext().correlationId,
       });
     },

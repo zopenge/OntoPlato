@@ -56,8 +56,13 @@ export class BackendResponseError extends HttpError {
     detailLimit = detail.length,
   ) {
     const problem = normalizeBackendDetail(status, detail, headers);
-    super(status, backendErrorMessage(problem, tApp("foundation.backend.httpError", { status, detail: "" })),
-      problem?.code ?? (status === 403 ? "FORBIDDEN" : undefined));
+    super(
+      status,
+      backendErrorMessage(problem, tApp("foundation.backend.httpError", { status, detail: "" })),
+      problem?.code ?? (status === 403 ? "FORBIDDEN" : undefined),
+      undefined,
+      { source: "java", problem },
+    );
     this.detail = detail.slice(0, detailLimit);
     this.problem = problem;
     this.name = "BackendResponseError";
@@ -181,6 +186,7 @@ export interface BackendCallOptions {
   userId?: string;
   locale?: string;
   timeoutMs?: number;
+  /** Total attempts, not extra retries: 1 sends the request once; 0 sends nothing. */
   retries?: number;
   signal?: AbortSignal;
   /** Decide after a buffered success whether its routine completion log carries no operational information. */
@@ -242,6 +248,16 @@ export function backendPost(
   return backendRequest(endpoint, url, "POST", options, body) as Promise<BufferedBackendResponse>;
 }
 
+/** Authenticated POST reads that return file bytes use the same transport and error handling as JSON. */
+export function backendPostStream(
+  endpoint: string,
+  url: string,
+  body: unknown,
+  options: BackendCallOptions = {},
+): Promise<Response> {
+  return backendRequest(endpoint, url, "POST", { ...options, stream: true }, body) as Promise<Response>;
+}
+
 export function backendDelete(endpoint: string, url: string, options: BackendCallOptions = {}): Promise<BufferedBackendResponse> {
   return backendRequest(endpoint, url, "DELETE", options) as Promise<BufferedBackendResponse>;
 }
@@ -297,7 +313,7 @@ async function backendRequest(
 
       await checkBackendResponse(response, options.errorDetailLimit);
       const result =
-        method === "GET" && options.stream
+        options.stream
           ? response
           : {
               text: await response.text(),

@@ -5,7 +5,6 @@ import {
   usePanelBack,
   usePanelContext,
   usePanelFormDraft,
-  usePanelOperation,
 } from "@ontomato/sdk/panel";
 
 function unwrapSummary(raw) {
@@ -45,12 +44,6 @@ await mountPanel({
 
     const creating = computed(() => state.values.value.creating === true);
     const createDraft = usePanelFormDraft("createPolicyForm", { when: creating });
-    const createPolicyOp = usePanelOperation("createPolicyForm", "save", { entry: false });
-    const createPolicyUnavailableReason = computed(() => {
-      if (createPolicyOp.state.value.status !== "ready") return "";
-      const reason = createPolicyOp.state.value.value?.save?.unavailable?.reason;
-      return typeof reason === "string" ? reason.trim() : "";
-    });
 
     function closeDialogImmediate() {
       state.set("creating", false);
@@ -73,7 +66,6 @@ await mountPanel({
     }
 
     function openCreateDialog() {
-      if (createPolicyUnavailableReason.value) return;
       state.set("creating", true);
     }
 
@@ -102,15 +94,15 @@ await mountPanel({
       const summary = unwrapSummary(raw);
       if (!summary) return [];
       const items = [];
-      const managementGroupCount = positiveCount(summary.managementGroupCount);
+      const managementOperationCount = positiveCount(summary.managementOperationCount);
       const objectGrantCount = positiveCount(summary.objectGrantCount);
       const dataRuleCount = positiveCount(summary.dataRuleCount);
-      if (managementGroupCount > 0) {
+      if (managementOperationCount > 0) {
         items.push({
           key: "management",
           kind: "management",
           type: "info",
-          text: t("policies.summaryManagement", { count: managementGroupCount }),
+          text: t("policies.summaryManagement", { count: managementOperationCount }),
         });
       }
       if (objectGrantCount > 0) {
@@ -121,7 +113,14 @@ await mountPanel({
           text: t("policies.summaryObjects", { count: objectGrantCount }),
         });
       }
-      if (dataRuleCount > 0) {
+      if (summary.fullData === true) {
+        items.push({
+          key: "full-data",
+          kind: "full-data",
+          type: "warning",
+          text: t("policies.summaryFullData"),
+        });
+      } else if (dataRuleCount > 0) {
         items.push({
           key: "data",
           kind: "data",
@@ -166,7 +165,6 @@ await mountPanel({
       applySearch,
       creating,
       createDraft,
-      createPolicyUnavailableReason,
       openCreateDialog,
       openDetail,
       handleDialogClose,

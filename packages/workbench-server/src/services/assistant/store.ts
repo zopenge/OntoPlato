@@ -61,6 +61,7 @@ export interface TurnRow {
   governance_record_id: string | null;
   input_hash: string;
   class_names: string[];
+  knowledge_space_ids?: string[];
   admitted: boolean;
   // The turn's child retrievals have been closed after it ended.
   settled: boolean;
@@ -79,12 +80,13 @@ export interface StoredAgentDefinition {
   modelSelection: ModelSelection;
   skills: RuntimeSkillRef[];
   classNames: string[];
+  knowledgeSpaceIds?: string[];
   enabledMcpServiceIds: string[];
   delegationTargets: AssistantAgentDefinition["delegationTargets"] | null;
+  starterPrompts?: string[];
   sortOrder: number;
-  applicationId: string;
+  applicationId: string | null;
   executionUserId: string | null;
-  modelReferenceMigrated: boolean;
 }
 
 export interface AgentRow {
@@ -103,11 +105,12 @@ export interface AgentRow {
   model_selection: ModelSelection;
   skills: RuntimeSkillRef[];
   class_names: string[];
+  knowledge_space_ids?: string[];
   enabled_mcp_service_ids: string[];
   delegation_targets?: AssistantAgentDefinition["delegationTargets"] | null;
+  starter_prompts?: string[];
   sort_order: number;
-  application_id: string;
-  model_reference_migrated?: boolean;
+  application_id: string | null;
 }
 
 export function agentRowFromStoredRecord(record: StoredProductRecord): AgentRow {
@@ -123,16 +126,17 @@ export function agentRowFromStoredRecord(record: StoredProductRecord): AgentRow 
     icon: def.icon ?? null,
     enabled: def.enabled ?? record.status !== "DISABLED",
     system_prompt: def.systemPrompt ?? null,
-    engine: def.engine ?? "pi",
+    engine: def.engine ?? null,
     model_selection: def.modelSelection ?? { modelId: null },
     skills: def.skills ?? [],
     class_names: def.classNames ?? [],
+    knowledge_space_ids: def.knowledgeSpaceIds ?? [],
     enabled_mcp_service_ids: def.enabledMcpServiceIds ?? [],
     delegation_targets: def.delegationTargets ?? null,
+    starter_prompts: def.starterPrompts ?? [],
     sort_order: def.sortOrder ?? 0,
-    application_id: def.applicationId ?? "agents",
+    application_id: def.applicationId === undefined ? "agents" : def.applicationId,
     execution_user_id: def.executionUserId ?? null,
-    model_reference_migrated: def.modelReferenceMigrated ?? true,
   };
 }
 
@@ -144,16 +148,17 @@ export function storedAgentDefinitionFromRow(row: AgentRow): StoredAgentDefiniti
     icon: row.icon,
     enabled: row.enabled,
     systemPrompt: row.system_prompt,
-    engine: row.engine ?? "pi",
+    engine: row.engine ?? null,
     modelSelection: row.model_selection,
     skills: row.skills,
     classNames: row.class_names,
+    knowledgeSpaceIds: row.knowledge_space_ids ?? [],
     enabledMcpServiceIds: row.enabled_mcp_service_ids,
     delegationTargets: row.delegation_targets ?? null,
+    starterPrompts: row.starter_prompts ?? [],
     sortOrder: row.sort_order,
     applicationId: row.application_id,
     executionUserId: row.execution_user_id,
-    modelReferenceMigrated: row.model_reference_migrated ?? true,
   };
 }
 

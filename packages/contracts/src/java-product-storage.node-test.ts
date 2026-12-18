@@ -8,13 +8,11 @@ import {
   productStorageDeleteResponseSchema,
   productStorageGetRequestSchema,
   productStorageGetResponseSchema,
-  productStorageInitializePresetAgentsRequestSchema,
-  productStorageInitializePresetAgentsResponseSchema,
   productStorageListRequestSchema,
   productStorageListResponseSchema,
-  productStorageMigrateRequestSchema,
-  productStorageMigrateResponseSchema,
   productStorageObjectInUseErrorSchema,
+  productStoragePolicyCatalogRequestSchema,
+  productStoragePolicyCatalogResponseSchema,
   productStorageProductGraphRequestSchema,
   productStorageProductGraphResponseSchema,
   productStorageRevisionsRequestSchema,
@@ -62,9 +60,8 @@ test("java-product-storage exposes the canonical internal endpoint paths", () =>
     batchUpsert: "/internal/product-storage/batch-upsert",
     delete: "/internal/product-storage/delete",
     usedBy: "/internal/product-storage/references/used-by",
-    migrate: "/internal/product-storage/migrate",
+    policyCatalog: "/internal/product-storage/policy-catalog",
     productGraph: "/internal/product-storage/product-graph",
-    initializePresetAgents: "/internal/product-storage/initialize-preset-agents",
   });
 });
 
@@ -190,32 +187,7 @@ test("validates upsert, batch-upsert, delete, used-by, and conflict error contra
   assert.deepEqual(productStorageUsedByResponseSchema.parse(sampleUsedBy), sampleUsedBy);
 });
 
-test("validates migrate and product-graph request/response contracts", () => {
-  const migrateReq = {
-    items: [
-      {
-        domainId: "univ_demo",
-        kind: "PANEL" as const,
-        id: "panel-1",
-        ownerId: "user-1",
-        name: "My Panel",
-        status: "ACTIVE",
-        revision: 2,
-        definition: {},
-        createdAt: "2026-12-01T00:00:00.000Z",
-        updatedAt: "2026-12-02T00:00:00.000Z",
-        references: [],
-      },
-    ],
-  };
-  assert.deepEqual(productStorageMigrateRequestSchema.parse(migrateReq), migrateReq);
-  const migrateRes = {
-    inserted: 1,
-    skippedExisting: 0,
-    skippedMissingDomains: [{ domainId: "orphan_domain", kind: "PANEL" as const, id: "panel-x" }],
-  };
-  assert.deepEqual(productStorageMigrateResponseSchema.parse(migrateRes), migrateRes);
-
+test("validates product-graph request/response contracts", () => {
   const graphReq = { domainId: "univ_demo", locale: "zh-CN" };
   assert.deepEqual(productStorageProductGraphRequestSchema.parse(graphReq), graphReq);
   const graphRes = {
@@ -262,12 +234,18 @@ test("validates migrate and product-graph request/response contracts", () => {
     metrics: { "metric-1": "Revenue" },
   };
   assert.deepEqual(productStorageProductGraphResponseSchema.parse(graphRes), graphRes);
+});
 
-  assert.deepEqual(productStorageInitializePresetAgentsRequestSchema.parse({ domainIds: ["univ_demo"] }), {
-    domainIds: ["univ_demo"],
-  });
-  assert.deepEqual(
-    productStorageInitializePresetAgentsResponseSchema.parse({ domainsProcessed: 1, insertedCount: 5, updatedCount: 0 }),
-    { domainsProcessed: 1, insertedCount: 5, updatedCount: 0 },
-  );
+test("validates policy-catalog request/response contracts", () => {
+  const req = { domainId: "univ_demo", locale: "zh-CN", includeDistribution: true };
+  assert.deepEqual(productStoragePolicyCatalogRequestSchema.parse(req), req);
+  assert.equal(productStoragePolicyCatalogRequestSchema.safeParse({ ...req, extra: 1 }).success, false);
+
+  const res = {
+    panels: [{ id: "panel-1", label: "Orders", description: "Order panel", ownerId: "user-1" }],
+    projections: [{ id: "builtin-product-list", label: "List" }],
+    components: [{ id: "@ontomato/sdk:ObjectList", label: "ObjectList", description: null, ownerId: null }],
+  };
+  assert.deepEqual(productStoragePolicyCatalogResponseSchema.parse(res), res);
+  assert.equal(productStoragePolicyCatalogResponseSchema.safeParse({ ...res, agents: [] }).success, false);
 });

@@ -1,7 +1,7 @@
 import { platformSkillRef, runtimeSkillKey, type RuntimeSkillRef } from "@ontomato/contracts/agent-runtime-skills";
 import type { StoredProductRecord } from "@ontomato/contracts/java-product-storage";
 import { domainSkillDefinitionSchema } from "@ontomato/contracts/skills";
-import { resolveSkillsRootForLocale, skillsRoot } from "../../content/layout";
+import { resolveExactSkillsRootForLanguage, resolveSkillsRootForLocale, skillsRoot } from "../../content/layout";
 import { SkillScanner } from "../../core/skills/discovery/scanner";
 import {
   DEFAULT_ONTOPLATO_SKILL_CONFIG,
@@ -11,7 +11,7 @@ import {
   parseOntoplatoConfig,
   parseSkillMarkdown,
 } from "../../core/skills/manifest";
-import { parseSkillPackage, readSkillPackage } from "../../core/skills/package";
+import { decodeSkillPackageText, parseSkillPackage, readSkillPackage } from "../../core/skills/package";
 import type { SkillEntry, SkillMeta } from "../../core/skills/types";
 import {
   getStoredProductRevisions,
@@ -79,13 +79,15 @@ export class SkillRegistryManager {
   private domainEntry(record: StoredProductRecord): SkillEntry {
     const { files } = domainSkillDefinitionSchema.parse(record.definition);
     const skillMd = files.find(file => file.path === "SKILL.md")!;
-    const parsed = parseSkillMarkdown(skillMd.content);
+    const parsed = parseSkillMarkdown(decodeSkillPackageText(skillMd.content, "SKILL.md"));
     if (!parsed || parsed.manifest.name !== record.id) {
       throw new InvalidSkillPackageError(`Stored domain skill '${record.id}' has mismatched or invalid SKILL.md`);
     }
     const displayTitle = extractSkillHeading(parsed.content);
     const configFile = files.find(file => file.path === ONTOPLATO_SKILL_CONFIG_FILE);
-    const config = configFile ? parseOntoplatoConfig(configFile.content) : DEFAULT_ONTOPLATO_SKILL_CONFIG;
+    const config = configFile
+      ? parseOntoplatoConfig(decodeSkillPackageText(configFile.content, ONTOPLATO_SKILL_CONFIG_FILE))
+      : DEFAULT_ONTOPLATO_SKILL_CONFIG;
     const skill: RuntimeSkillRef = { namespace: { kind: "domain", domainId: this.domainId }, name: record.id };
     return {
       skill,
@@ -152,6 +154,13 @@ export class DomainSkillRegistryManager {
 
   async publicSkills(locale?: string) {
     return new SkillScanner(this.resolvePublicRoot(locale), true).scan();
+  }
+
+  async bundlePublicSkills(language: "zh" | "en"): Promise<SkillMeta[] | null> {
+    const dir = resolveExactSkillsRootForLanguage(this.configuredSkillsRoot ?? skillsRoot(), language);
+    if (!dir) return null;
+    const scanned = await new SkillScanner(dir, true).scan();
+    return scanned.filter((skill) => skill.id.startsWith("ontoplato-"));
   }
 
   async forDomain(domainId: string, locale?: string) {

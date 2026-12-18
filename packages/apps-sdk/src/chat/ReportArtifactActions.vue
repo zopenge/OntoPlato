@@ -3,8 +3,10 @@ import { computed, inject, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ElButton } from "element-plus/es/components/button/index";
 import { ElMessage } from "element-plus/es/components/message/index";
+import { conversationSendErrorHeadline } from "@ontomato/agent-shell-ui";
 import { isReportArtifactPath } from "@ontomato/contracts/agent-artifact-markdown";
 import type { RuntimeArtifact } from "@ontomato/contracts/agent-runtime-artifacts";
+import { platformErrorBodyFromCaught } from "@ontomato/contracts/error-body";
 import { appIcon } from "@ontomato/foundation-ui/icons";
 import OperationButton from "../base/OperationButton.vue";
 import type { OperationOutcome } from "@ontomato/panel-runtime/core/operation-dispatch";
@@ -13,7 +15,8 @@ import { panelContextKey } from "@ontomato/panel-runtime/core/context";
 /**
  * Single shared title-bar actions component for previewed reports (`outputs/reports/.../report.md`).
  * Supports panel-declared operations (`pdfOperation` / `dashboardOperation`) via `OperationButton`,
- * as well as host-shell callbacks (`downloadPdf` / `createDashboard`) when rendered in the outer workbench shell.
+ * host-shell callbacks (`downloadPdf` / `createDashboard`), and the optional `createPpt` follow-up action
+ * when the active agent carries the report skill.
  */
 const props = defineProps<{
   artifact: RuntimeArtifact;
@@ -22,6 +25,7 @@ const props = defineProps<{
   dashboardOperation?: boolean;
   downloadPdf?: (artifactId: string) => Promise<void>;
   createDashboard?: (artifactId: string, name: string) => Promise<{ id: string; skippedCharts?: number } | null>;
+  createPpt?: (message: string) => Promise<void>;
 }>();
 
 const emit = defineEmits<{ openDashboard: [id: string] }>();
@@ -30,12 +34,14 @@ const { t } = useI18n();
 const panel = inject(panelContextKey, null);
 const downloading = ref(false);
 const creating = ref(false);
+const creatingPpt = ref(false);
 const downloadIcon = appIcon("download");
 const dashboardIcon = appIcon("dashboards");
+const pptIcon = appIcon("presentation");
 
 const isReport = computed(() => isReportArtifactPath(props.artifact.path));
 const hasAnyAction = computed(() =>
-  Boolean(props.pdfOperation || props.dashboardOperation || props.downloadPdf || props.createDashboard),
+  Boolean(props.pdfOperation || props.dashboardOperation || props.downloadPdf || props.createDashboard || props.createPpt),
 );
 const dashboardName = computed(() => {
   const cleaned = props.title.trim();
@@ -117,6 +123,26 @@ async function handleCreateDashboard() {
     creating.value = false;
   }
 }
+
+async function handleCreatePpt() {
+  if (!props.createPpt || creatingPpt.value) return;
+  creatingPpt.value = true;
+  try {
+    await props.createPpt(t("conversationResults.pptRequest", { source: props.artifact.path }));
+  } catch (error) {
+    // Dispatched send failures are owned by the conversation composer and resolved by the host;
+    // pre-send guards (such as a busy session) or standalone callback rejections report one readable notice here.
+    const body = platformErrorBodyFromCaught(error, "SEND_FAILED");
+    const message = conversationSendErrorHeadline(body, {
+      sendFailed: t("assistant.sendFailed"),
+      sendOutcomeUnknown: t("assistant.sendOutcomeUnknown"),
+      sendNetworkUnreachable: t("assistant.sendNetworkUnreachable"),
+    });
+    notify("error", message);
+  } finally {
+    creatingPpt.value = false;
+  }
+}
 </script>
 
 <template>
@@ -165,6 +191,16 @@ async function handleCreateDashboard() {
     >
       <component v-if="!creating" :is="dashboardIcon" class="sdk-report-action-icon" :size="14" aria-hidden="true" />
       <span>{{ t("conversationResults.dashboard") }}</span>
+    </ElButton>
+    <ElButton
+      v-if="createPpt"
+      size="small"
+      :loading="creatingPpt"
+      :disabled="creatingPpt"
+      @click="handleCreatePpt"
+    >
+      <component v-if="!creatingPpt" :is="pptIcon" class="sdk-report-action-icon" :size="14" aria-hidden="true" />
+      <span>{{ t("conversationResults.ppt") }}</span>
     </ElButton>
   </div>
 </template>

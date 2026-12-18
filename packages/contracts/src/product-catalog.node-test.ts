@@ -468,14 +468,14 @@ test("declares unified objectPermissions reads for all object types and a panel-
     id: "sales",
     name: "Sales",
     canManage: true,
-    fixedDistribution: false,
+
     kindDescriptor: {
       kind: "PANEL",
       label: "Panel",
       levels: [{ id: "USE", label: "Use" }, { id: "EDIT", label: "Edit" }],
       action: false,
       supportsDomainWide: true,
-      creatable: true,
+
     },
     scopes: [{ id: "all", label: "All" }],
     labels: { tabTitle: "Permissions" },
@@ -613,6 +613,40 @@ test("application contracts accept optional allowStandalone toggle and route it 
   assert.equal(record.allowStandalone, false);
 });
 
+test("application declaration and registration contracts accept optional gallery category matching built-in values", async () => {
+  const {
+    applicationCatalogueCreateSchema, applicationCatalogueRecordSchema, applicationEntriesUpdateSchema,
+    applicationSourceManifestSchema,
+  } = await import("./application-catalogue");
+  const { applicationPanelUsesManagementSchema, registerApplicationPanelUsesRequestSchema } = await import("./product-panels");
+
+  const base = {
+    entry: { path: "/applications/app-gov", renderer: "panels" as const },
+    panelUses: [],
+    declaration: { names: { en: "Data Governance" }, descriptions: {}, icon: "governance", groups: [] },
+    initialOpenEntryIds: [],
+  };
+
+  assert.equal(applicationSourceManifestSchema.parse(base).category, undefined);
+  for (const category of ["business", "build", "admin"] as const) {
+    assert.equal(applicationSourceManifestSchema.parse({ ...base, category }).category, category);
+    assert.equal(applicationCatalogueCreateSchema.parse({ ...base, category }).category, category);
+    assert.equal(registerApplicationPanelUsesRequestSchema.parse({ ...base, category }).category, category);
+    assert.equal(applicationPanelUsesManagementSchema.parse({
+      applicationId: "app-gov", entry: base.entry, panelUses: [], declaration: base.declaration, category,
+    }).category, category);
+    assert.equal(applicationCatalogueRecordSchema.parse({
+      id: "app-gov", names: { en: "Data Governance" }, descriptions: {}, icon: "governance", source: "domain",
+      canMaintain: true, canEditEntries: true, canCopy: true, entryCount: 0, allowStandalone: true, category,
+      entry: base.entry, panelUses: [], groups: [],
+    }).category, category);
+  }
+  assert.equal(applicationSourceManifestSchema.safeParse({ ...base, category: "agents" }).success, false);
+  assert.equal(applicationEntriesUpdateSchema.safeParse({
+    entry: base.entry, panelUses: [], category: "build",
+  }).success, false);
+});
+
 test("built-in native entries validate in catalog and menu schemas while domain write contracts reject them", async () => {
   const { applicationCatalogSchema } = await import("./platform-identity");
   const {
@@ -723,4 +757,51 @@ test("applicationSourceManifestSchema rejects author-supplied entry.home and mat
   if (!withHome.success) {
     assert.match(withHome.error.issues[0]?.message ?? "", /derived by the platform/i);
   }
+});
+
+test("a component selected from a package keeps its source without changing the archive declaration", async () => {
+  const { componentPackageRef, packageComponentId, parseComponentReference, componentReferenceIdSchema } =
+    await import("./component-reference");
+  const { componentCatalogueResponseSchema } = await import("./component-catalogue");
+  const { domainPackageAssetRequestSchema, domainPackageResolveResponseSchema } = await import("./domain-component-packages");
+  const { javaPackageSaveMetadataSchema } = await import("./java-component-packages");
+  const name = "@example/charts";
+  const declaration = {
+    componentId: name + ":Pie", module: name, exportName: "Pie", group: "Geography",
+    role: "presentation", meaning: "Shares", ports: { props: [], events: [], slots: [] },
+  };
+  const items = (["platform", "domain"] as const).map(scope => {
+    const componentId = packageComponentId(scope, declaration.componentId);
+    const packageRef = componentPackageRef(scope, name);
+    const source = scope === "platform" ? "platform-package" : "domain-package";
+    assert.equal(componentId, scope === "domain" ? "domain-package:@example/charts:Pie" : "@example/charts:Pie");
+    assert.deepEqual(parseComponentReference(componentId), {
+      source, componentId, packageRef, packageName: name, memberName: "Pie", declarationId: declaration.componentId,
+    });
+    return { source, packageRef, componentId, label: "Pie", declaration };
+  });
+  assert.deepEqual(componentCatalogueResponseSchema.parse({ items, total: 2 }).items, items);
+  assert.equal(parseComponentReference("domain-package:Pie").source, "platform-package");
+  assert.equal(parseComponentReference("domain-component:badge").source, "domain-component");
+  assert.equal(parseComponentReference("@ontomato/sdk:ObjectList").source, "sdk");
+  assert.equal(componentReferenceIdSchema.safeParse("domain-package:charts:Pie:extra").success, false);
+
+  const { applicationDeliverySchema } = await import("./product-catalogue-values");
+  const delivery = { panels: [], projections: [], packages: items.map(item => item.packageRef), agents: [], skills: [] };
+  assert.deepEqual(applicationDeliverySchema.parse(delivery), delivery);
+  assert.equal(applicationDeliverySchema.safeParse({ ...delivery, packages: [declaration.componentId] }).success, false);
+
+  const componentId = items[1]!.componentId;
+  const digest = "a".repeat(64);
+  const release = { name, version: "1.0.0", digest, entries: { [name]: "pie.js" }, components: [declaration] };
+  javaPackageSaveMetadataSchema.parse({
+    domainId: "example", expectedDigest: null, release: { ...release, author: "Example" },
+    memberFiles: { [componentId]: ["pie.js"] },
+  });
+  domainPackageResolveResponseSchema.parse({ packages: [release] });
+  const file = { componentId, digest, path: "pie.js" };
+  assert.deepEqual(domainPackageAssetRequestSchema.parse(file), file);
+  assert.equal(domainPackageAssetRequestSchema.safeParse({ ...file, domainId: "another" }).success, false);
+  assert.equal(domainPackageAssetRequestSchema.safeParse({ ...file, componentId: items[0]!.componentId }).success, false);
+  assert.equal(domainPackageAssetRequestSchema.safeParse({ ...file, path: "../other.js" }).success, false);
 });

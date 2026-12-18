@@ -1,3 +1,4 @@
+import { workbenchManagement } from "@ontomato/contracts/workbench-management";
 import { z } from "zod";
 import { agentHostCreateSessionResponseSchema, agentHostCreateSessionSchema, agentHostErrorSchema } from "@ontomato/contracts/agent-host";
 import { runtimeIdSchema, runtimeJsonObjectSchema } from "@ontomato/contracts/agent-runtime-values";
@@ -6,11 +7,11 @@ import { formFieldErrorSchema } from "@ontomato/contracts/form-fields";
 import { AGENT_DEFINITION, DELETE_AGENT } from "@ontomato/contracts/panel-client-requests";
 import { panelFormSaveInputSchema } from "@ontomato/contracts/panel-projection";
 import { AGENT_SESSION, CREATE_AGENT_SESSION, PRODUCT_PROJECTION } from "@ontomato/contracts/platform-object-identifiers";
-import { RETRIEVAL_AGENT_ID } from "@ontomato/contracts/product-governance";
 import { readStoredProductUsedBy } from "../../infrastructure/product-storage-client";
 import { tForLocale as agentDefinitionOperationText } from "../../i18n";
 import { HttpError } from "../../utils/errors";
-import { requireAgent } from "./authorization";
+import { agentInVisibilityRange } from "./authorization";
+import type { ObjectVisibilityRange } from "../product-governance/authorization";
 import { assistantName } from "./labels";
 import { assistantStore, type AgentRow } from "./store";
 import {
@@ -32,29 +33,20 @@ import type { PanelOwnerReceipt } from "../product-panels/owner-operation";
 import { readyPayload } from "../product-panels/registered-data-read";
 import { panelOperationStore } from "../product-panels/operation-store";
 import { AgentDefinitionFieldError, agentDefinitionSave, parseAgentDefinitionForm, parseAgentDefinitionUpdateForm } from "./definition-form-schema";
-import { modelSelectionWrite, systemFormValues } from "./model-panel-form";
-import { createSystemAgentOwners } from "../product-panels/agent-definition-directory";
+import { isSystemAgentKind, systemAgentDeletionRestriction } from "./system-agent-policy";
 
-const resultSchema = z.union([assistantAgentDefinitionSchema, modelSelectionWrite]);
+const resultSchema = assistantAgentDefinitionSchema;
 const inputSchema = panelFormSaveInputSchema.omit({ revision: true }).strict();
 const emptyResultSchema = z.object({}).strict();
+
 function draftInput(input: Record<string, unknown>, target: PanelOperationTarget) {
   const { values, submittedFields } = inputSchema.parse(input);
   // Leave business validation to saveDefinition so field-level errors are localized with the caller's locale.
   if (target.kind === "draft") return values;
-  const system = systemFormValues.safeParse(values);
-  if (system.success) return { modelSelection: system.data.modelSelection };
   if (submittedFields === undefined) return values;
   if (submittedFields.some(field => field === "/skills" || field.startsWith("/skills/"))) return values;
   const { skills: _skills, ...otherValues } = values;
   return otherValues;
-}
-
-function parseSystemModelSelection(values: unknown, locale: string | undefined) {
-  const parsed = systemFormValues.safeParse(values);
-  if (!parsed.success)
-    throw new HttpError(400, agentDefinitionOperationText(locale, "panels.agentDefinition.invalidSystemModelSelection"), "INVALID_REQUEST");
-  return parsed.data.modelSelection;
 }
 
 async function unsuccessfulWrite(response: Response): Promise<Exclude<PanelOwnerReceipt, { kind: "success" }>> {
@@ -67,13 +59,6 @@ async function unsuccessfulWrite(response: Response): Promise<Exclude<PanelOwner
 }
 
 async function definitionLabel(host: PanelOperationHost, target: PanelRecordTarget) {
-  const { owner, credentials } = host.initiator;
-  const source = await createSystemAgentOwners(owner, credentials).forTarget(target.primaryKey);
-  if (source) {
-    if (target.primaryKey !== RETRIEVAL_AGENT_ID)
-      await requireAgent(await assistantStore.agent(target.primaryKey, owner), "VIEW", credentials);
-    return (await source.read()).name;
-  }
   const response = await host.requestWorkbench(agentDefinitionSave(target).path, { method: "GET" });
   if (!response.ok) {
     const { error } = agentHostErrorSchema.parse(await response.json());
@@ -112,38 +97,74 @@ const inspectDelete: PanelImpactInspector["inspect"] = async (host, [call]) => {
   };
 };
 
-type AgentDeletionActor = Pick<PanelOperationHost, "initiator" | "locale">;
-
-async function systemDeletionRestriction(host: AgentDeletionActor, target: PanelRecordTarget) {
-  const { owner, credentials } = host.initiator;
-  if (await createSystemAgentOwners(owner, credentials).forTarget(target.primaryKey))
-    return { reason: agentDefinitionOperationText(host.locale, "panels.agentDefinition.systemCannotDelete") };
-}
-
 type AgentDeletionFacts = { system: true } | { system: false; editable: boolean; restriction?: { reason: string } };
 
-/** A system agent is never deleted. For other definitions the decision uses the stored owner and preset status. */
+/** System and preset agents are never deleted. For other definitions the decision uses the stored owner and EDIT access. */
 const deleteAvailability: PanelOperationAvailability<undefined, AgentDeletionFacts> = {
-  async read(targets, { owner, credentials, locale }) {
-    const systems = createSystemAgentOwners(owner, credentials);
-    const agents = await Promise.all(targets.map(async target =>
-      await systems.forTarget(target!.primaryKey) ? undefined : assistantStore.agent(target!.primaryKey, owner)));
-    const stored = agents.filter((agent): agent is AgentRow => agent !== undefined);
+  async read(targets, { owner, locale }) {
+    const agents = await Promise.all(targets.map(target => assistantStore.agent(target!.primaryKey, owner)));
+    const checkable = agents.filter(agent => !isSystemAgentKind(agent.kind));
     return {
-      reads: stored.map(agent => ({
+      reads: checkable.map(agent => ({
         call: { type: AGENT_DEFINITION, name: "deleteAvailability", parameters: { primaryKey: agent.id, ownerId: agent.owner_id } },
       })),
       facts: results => Promise.all(agents.map(async (agent): Promise<AgentDeletionFacts> => {
-        if (!agent) return { system: true };
-        const editable = z.boolean().parse(readyPayload(results[stored.indexOf(agent)]!).payload);
+        if (isSystemAgentKind(agent.kind)) return { system: true };
+        const editable = z.boolean().parse(readyPayload(results[checkable.indexOf(agent)]!).payload);
         return { system: false, editable, ...(editable && { restriction: await agentDefinitionDeletionRestriction(agent.id, owner, locale) }) };
       })),
     };
   },
   refuse: ({ facts, locale }) => {
-    if (facts.system) return { reason: agentDefinitionOperationText(locale, "panels.agentDefinition.systemCannotDelete") };
+    if (facts.system) return systemAgentDeletionRestriction("retrieval", locale);
     if (!facts.editable) return { reason: agentDefinitionOperationText(locale, "panels.agentForm.editReadOnly") };
-    return facts.restriction;
+    return facts.restriction ? { reason: facts.restriction.reason } : undefined;
+  },
+};
+
+type AgentChatAvailabilityFacts =
+  | { kind: "available" }
+  | { kind: "disabled" }
+  | { kind: "system-level" }
+  | { kind: "forbidden" }
+  | { kind: "missing" };
+
+/** Whether the reader can start a conversation with this agent: enabled, within AGENT/USE, and application-scoped. */
+const createSessionAvailability: PanelOperationAvailability<ObjectVisibilityRange, AgentChatAvailabilityFacts> = {
+  shared: {
+    reads: [{ visibleKinds: [{ kind: "AGENT", verbs: ["USE"] }] }],
+    facts([result]) {
+      const use = readyPayload(result!).visibility?.AGENT?.USE;
+      if (!use) throw new HttpError(502, "Missing AGENT/USE visibility for createSession", "PANEL_READ_OWNER_RESPONSE_INVALID");
+      return use;
+    },
+  },
+  async local(targets, { owner }, useRange) {
+    const ids = targets.flatMap(target => target ? [target.primaryKey] : []);
+    const stored = ids.length ? await assistantStore.findAgentsByIds(owner.domainId, ids) : new Map<string, AgentRow>();
+    return targets.map((target): AgentChatAvailabilityFacts => {
+      if (!target) return { kind: "missing" };
+      const agent = stored.get(target.primaryKey);
+      if (!agent) return { kind: "missing" };
+      if (agent.application_id === null) return { kind: "system-level" };
+      if (!agentInVisibilityRange(agent, useRange, owner.domainId)) return { kind: "forbidden" };
+      if (!agent.enabled) return { kind: "disabled" };
+      return { kind: "available" };
+    });
+  },
+  refuse: ({ facts, locale }) => {
+    switch (facts.kind) {
+      case "available":
+        return undefined;
+      case "disabled":
+        return { reason: agentDefinitionOperationText(locale, "panels.agentDefinition.disabledCannotChat") };
+      case "system-level":
+        return { reason: agentDefinitionOperationText(locale, "panels.agentDefinition.systemLevelCannotChat") };
+      case "forbidden":
+        return { reason: agentDefinitionOperationText(locale, "panels.agentDefinition.useForbidden") };
+      case "missing":
+        return { reason: agentDefinitionOperationText(locale, "panels.agentDefinition.notFound") };
+    }
   },
 };
 
@@ -155,20 +176,6 @@ async function saveDefinition(host: PanelOperationHost, target: PanelOperationTa
   const locale = host.locale ?? credentials.locale;
   const { values, submittedFields } = input as z.infer<typeof inputSchema>;
   try {
-    if (target.kind === "object") {
-      const caller = host.initiator;
-      const source = await createSystemAgentOwners(caller.owner, caller.credentials).forTarget(target.primaryKey);
-      if (source) {
-        if (target.primaryKey !== RETRIEVAL_AGENT_ID)
-          await requireAgent(await assistantStore.agent(target.primaryKey, caller.owner), "EDIT", caller.credentials);
-        if (submittedFields?.some(path => path !== "/modelSelection"))
-          throw new HttpError(400, agentDefinitionOperationText(locale, "panels.agentDefinition.systemModelSelectionOnly"), "INVALID_REQUEST");
-        const data = submittedFields?.length === 0
-          ? { modelSelection: (await source.read()).modelSelection }
-          : await source.save(target.primaryKey, parseSystemModelSelection(values, locale));
-        return { kind: "success", data: { value: data, savedId: target.primaryKey } };
-      }
-    }
     const selection = { credentials: host.initiator.credentials, view: host.skillView! };
     const saved = target.kind === "draft"
       ? await createAgentDefinitionSnapshot(intentId, parseAgentDefinitionForm(values, locale), owner, credentials, selection)
@@ -188,8 +195,14 @@ const createSessionResult = z.object({ sessionId: agentHostCreateSessionResponse
 const agentTargetSchema = selectedTargetSchema(AGENT_DEFINITION, runtimeIdSchema);
 
 async function deleteDefinition(host: PanelOperationHost, target: PanelRecordTarget): Promise<PanelOwnerReceipt> {
-  const restriction = await systemDeletionRestriction(host, target);
-  if (restriction) return { kind: "refusal", code: "SYSTEM_AGENT_READ_ONLY", message: restriction.reason };
+  const restriction = await agentDefinitionDeletionRestriction(
+    target.primaryKey,
+    host.initiator.owner,
+    host.locale ?? host.initiator.credentials.locale,
+  );
+  if (restriction) {
+    return { kind: "refusal", code: restriction.code, message: restriction.reason };
+  }
   const response = await host.requestWorkbench(agentDefinitionSave(target).path, { method: "DELETE" });
   return response.ok ? { kind: "success", data: {} } : unsuccessfulWrite(response);
 }
@@ -207,6 +220,7 @@ export const agentDefinitionOperations: readonly PanelWriteServerOperation[] = [
     labelKey: "panels.agentDefinition.save",
     kind: "form.save",
     effect: "write",
+    managementPermissions: [workbenchManagement.agentSave.id],
     batch: false,
     create: true,
     targetType: AGENT_DEFINITION,
@@ -215,8 +229,7 @@ export const agentDefinitionOperations: readonly PanelWriteServerOperation[] = [
     resultSchema,
     draftInput,
     projectResult(data, view) {
-      const saved = resultSchema.parse(data);
-      return "id" in saved ? projectAgentDefinitionSkills(saved, view) : saved;
+      return projectAgentDefinitionSkills(resultSchema.parse(data), view);
     },
     execute(host, target, input, intentId) {
       return runWithHttpRefusal(async () => {
@@ -278,6 +291,7 @@ export const agentDefinitionOperations: readonly PanelWriteServerOperation[] = [
     targetInput: "agent",
     targetSchema: agentTargetSchema,
     targetLabel: admittedAgentLabel,
+    availability: createSessionAvailability,
     inputSchema: createSessionInput,
     resultSchema: createSessionResult,
     execute(host, target, input, intentId) {

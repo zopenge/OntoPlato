@@ -2,20 +2,15 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { builtinPanelDir, listBuiltinPanels } from "@ontomato/builtin-panels";
-import type { PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { components } from "../../../../../apps-sdk/src/catalogue";
 import * as panelCheck from "@ontomato/contracts/panel-check";
-import { PERMISSION_POLICY, SERVICE_LOG } from "@ontomato/contracts/platform-object-types";
-import { workbenchApplications } from "../../applications/builtins";
+import { SERVICE_LOG } from "@ontomato/contracts/platform-object-types";
+import { readBuiltinApplication } from "../../applications/__tests__/fixtures";
 
 const { query } = vi.hoisted(() => ({ query: vi.fn<[sql: string, params?: unknown[]], void>() }));
 vi.mock("../../../infrastructure/postgres-transaction", () => ({
   transaction: (action: (client: { query: typeof query }) => unknown) => action({ query }),
-}));
-vi.mock("../entry-dependency-store", async original => ({
-  ...await original<typeof import("../entry-dependency-store")>(),
-  installBuiltinPanelDependencies: vi.fn(),
 }));
 
 vi.mock("../../app-builder/sdk", () => ({
@@ -42,7 +37,6 @@ const {
   readBuiltinProductsRegistry,
   registerBuiltinProducts,
 } = await import("../builtin-products");
-const { compileRegisteredPanelRoots } = await import("../entry-dependency-store");
 
 describe("readBuiltinProducts", () => {
   it("accepts the conversation workbench bindings to the shipped schedules panel", async () => {
@@ -160,7 +154,7 @@ describe("readBuiltinProducts", () => {
   });
 
   it("registers the shipped ops live logs entry and its two expanded projections", async () => {
-    const operationApp = workbenchApplications.find(app => app.id === "operations")!;
+    const operationApp = readBuiltinApplication("operations");
     const entry = operationApp.declaration.panelUses?.find(use => use.id === "ops-live-logs");
     expect(entry).toMatchObject({
       pageKey: "ops-live-logs",
@@ -215,26 +209,6 @@ describe("readBuiltinProducts", () => {
       expect(panels.size).toBe(entries.length);
       expect(projections.size).toBeGreaterThan(0);
 
-      // Compile every shipped builtin panel through the startup dependency compiler so CI
-      // catches broken builtin references before startup can fail on them.
-      const compiledDependencies = new Map<string, unknown[]>();
-      const builtinClient = {
-        query: async (sql: string, params?: unknown[]) => {
-          if (sql.includes("product_panel_entry_dependencies")) {
-            const [, panelId, serialized] = params as [string, string, string];
-            compiledDependencies.set(panelId, JSON.parse(serialized) as unknown[]);
-            return { rows: [] };
-          }
-          throw new Error(`Unexpected query in builtin panel compilation check: ${sql}`);
-        },
-      } as unknown as PoolClient;
-      await compileRegisteredPanelRoots(builtinClient, null, [...panels.keys()]);
-      expect(compiledDependencies.size).toBe(panels.size);
-      for (const panelId of panels.keys()) {
-        expect(compiledDependencies.get(panelId)).toContainEqual({ objectType: "PANEL", objectKey: panelId, verb: "USE" });
-      }
-      await expect(compileRegisteredPanelRoots(builtinClient, null, ["builtin-product-missing-panel"]))
-        .rejects.toMatchObject({ status: 404, code: "PRODUCT_UNAVAILABLE" });
       expect(panels.has("builtin-product-ontology-actions")).toBe(true);
       expect(panels.has("builtin-product-ontology-action-detail")).toBe(true);
       expect(panels.has("builtin-product-ontology-metric-views")).toBe(true);
@@ -318,7 +292,7 @@ describe("readBuiltinProducts", () => {
       expect(panels.has(triggerPanelId)).toBe(true);
       expect(panels.get(triggerPanelId)!.manifest.state.selectedTask?.deepLink).toBe(true);
       expect(panels.get(triggerPanelId)!.manifest.state.selectedTask?.external).toBe(true);
-      const schedules = workbenchApplications.find(app => app.id === "schedules")?.declaration.panelUses;
+      const schedules = readBuiltinApplication("schedules").declaration.panelUses;
       expect(schedules).toContainEqual(expect.objectContaining({
         panelId: triggerPanelId, path: "/schedules", names: expect.objectContaining({ "zh-CN": "任务触发" }),
       }));
@@ -554,10 +528,28 @@ describe("readBuiltinProducts", () => {
         skeletonCount: 6,
         actionErrorPlacement: "top",
       });
+      const maintainableMember = applicationGallery!.manifest.members.maintainableApps;
+      const maintainableProjection = maintainableMember && "projectionId" in maintainableMember.target
+        ? projections.get(maintainableMember.target.projectionId)
+        : undefined;
+      expect(maintainableProjection?.config.rowActions).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "local",
+            id: "export",
+            when: { field: "canEditEntries", equals: true },
+          }),
+          expect.objectContaining({
+            kind: "operation",
+            operation: "localMaintenance",
+            when: { field: "managed", equals: true },
+          }),
+        ]),
+      });
 
       const repoRoot = path.resolve(packagesRoot, "..");
       const { checkBuiltinPanelSource } = await import(
-        path.resolve(repoRoot, "skills/en/ontoplato-app-builder/scripts/panel-check.mjs")
+        path.resolve(repoRoot, "skills/en/ontoplato-panel-builder/scripts/panel-check.mjs")
       );
       for (const panelName of [
         "application-gallery",

@@ -33,7 +33,11 @@ public class CapabilityDefinitions {
     }
 
     public SubjectContext subject(User user) {
-        return authorization.resolveSubject(new VerifiedIdentity(user.getDomainId(), user.getId(), CredentialLimit.UNRESTRICTED));
+        return subject(user, CredentialLimit.UNRESTRICTED);
+    }
+
+    public SubjectContext subject(User user, CredentialLimit limit) {
+        return authorization.resolveSubject(new VerifiedIdentity(user.getDomainId(), user.getId(), limit));
     }
 
     public boolean canRead(SubjectContext subject, ObjectAccess use) {
@@ -56,6 +60,11 @@ public class CapabilityDefinitions {
     public void require(SubjectContext subject, Request request) {
         var decision = decide(subject, request);
         if (!decision.allowed()) throw new Denied(decision);
+    }
+
+    public void requireSave(SubjectContext subject, Kind kind, ObjectAccess existing) {
+        require(subject, ObjectSave.request(kind));
+        if (existing != null) require(subject, existing);
     }
 
     public Decision decide(SubjectContext subject, Request request) {

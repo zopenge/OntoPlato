@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONException;
 import com.alibaba.fastjson2.JSONObject;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.ontomato.dataengine.paneloperations.PanelOperationBundles;
 import io.ontomato.dataengine.service.PanelFormErrors;
 import io.ontomato.dataengine.service.PanelFormFields;
 import java.util.List;
@@ -42,31 +43,23 @@ public final class ApplicationCatalogueForm {
         "path", STRING, "renderer", JSONObject.of("const", "panels")), List.of("path", "renderer"));
     private static final JSONObject PAGE_COMPOSER = JSONObject.of("type", "string", "enum", List.of(
         ApplicationPanelUse.PAGE_COMPOSER_BOTTOM, ApplicationPanelUse.PAGE_COMPOSER_NONE));
+    private static final JSONObject CATEGORY_SCHEMA = JSONObject.of("type", "string", "enum", ApplicationCatalog.CATEGORIES);
     private static final JSONObject USE_SCHEMA = objectSchema(JSONObject.of(
         "id", STRING, "pageKey", STRING, "panelId", STRING, "path", STRING,
         "names", STRING_MAP, "descriptions", STRING_MAP, "icon", STRING, "groupKey", STRING, "inputs", INPUTS,
         "defaultAgent", DEFAULT_AGENT, "pageComposer", PAGE_COMPOSER, "inMenu", BOOLEAN),
         List.of("id", "pageKey", "panelId", "path", "names"));
 
-    private static final List<Locale> LOCALES = List.of("en", "zh-CN", "zh-TW", "ja", "fr", "de", "it", "ar")
-        .stream().map(Locale::forLanguageTag).toList();
     private final Locale locale;
     private final ResourceBundle copy;
 
     public ApplicationCatalogueForm(Locale requested) {
-        var language = Locale.forLanguageTag(requested == null ? "en" : requested.getLanguage());
-        locale = requested != null && LOCALES.contains(requested) ? requested
-            : LOCALES.contains(language) ? language : Locale.ENGLISH;
-        copy = ResourceBundle.getBundle("application_catalogue_form", locale,
-            ResourceBundle.Control.getNoFallbackControl(ResourceBundle.Control.FORMAT_PROPERTIES));
+        locale = PanelOperationBundles.normalizeLocale(requested);
+        copy = PanelOperationBundles.bundle("application_catalogue_form", locale);
     }
 
     static String notFoundMessage(Locale requested) {
         return new ApplicationCatalogueForm(requested).copy.getString("error.notFound");
-    }
-
-    String builtinCopyNotAllowedMessage() {
-        return copy.getString("error.builtinCopyNotAllowed");
     }
 
     public JSONObject identity(JSONObject app, JSONObject draft) {
@@ -170,7 +163,7 @@ public final class ApplicationCatalogueForm {
     }
 
     private JSONObject localizedText(List<String> requiredLocales, boolean multiline) {
-        var languages = LOCALES.stream()
+        var languages = PanelOperationBundles.SUPPORTED_LOCALES.stream()
             .map(language -> JSONObject.of("code", language.toLanguageTag(), "label", language.getDisplayName(locale)))
             .toList();
         return JSONObject.of("kind", "localized-text", "primaryLocale", locale.toLanguageTag(), "locales", languages,
@@ -229,7 +222,8 @@ public final class ApplicationCatalogueForm {
     private static JSONObject registrationSchema(boolean create) {
         var props = JSONObject.of("entry", ENTRY_SCHEMA, "panelUses", PanelFormFields.arraySchema(USE_SCHEMA),
             "declaration", DECLARATION_SCHEMA,
-            "framePanelId", STRING, "theme", OBJECT, "delivery", OBJECT, "allowStandalone", BOOLEAN);
+            "framePanelId", STRING, "theme", OBJECT, "delivery", OBJECT, "allowStandalone", BOOLEAN,
+            "category", CATEGORY_SCHEMA);
         if (create) {
             props.put("initialOpenEntryIds", STRING_ARRAY);
         }
@@ -317,6 +311,10 @@ public final class ApplicationCatalogueForm {
                 errors.invalidArray("/initialOpenEntryIds", "Expected an array of entry IDs");
         }
         validateAllowStandalone(values, errors);
+        if (values.containsKey("category") && values.get("category") != null
+                && (!(values.get("category") instanceof String category) || !ApplicationCatalog.validCategory(category))) {
+            errors.invalidOption("/category", "Application category must be business, build or admin");
+        }
         validateUses(values, root, declaration, existing == null, conflicts, errors);
         return errors.list();
     }

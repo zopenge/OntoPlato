@@ -81,9 +81,10 @@ class PlatformScheduleTest extends PostgresTestDatabase {
     transactions = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     credentials = new UserCredentials(jdbc, identity, "test-seal");
     var definitions = new CapabilityDefinitions(new AuthorizationService(subjects, policy,
-        new ManagementOperations(List.of(new PlatformTasks.Operations())), null, null), identities);
+        new ManagementOperations(List.of(new PlatformTasks.Operations(), new io.ontomato.dataengine.service.authorization.ObjectSave())), null, null), identities);
     when(actionAccess.standalone(any(), any(), any())).thenReturn(MemberCapabilityGrantLookup.Admission.ALL);
-    var capabilities = new TriggerCapabilities(actions, actionAccess, mock(io.ontomato.dataengine.service.WorkflowService.class), definitions, "http://unused", "praxis-test-token");
+    var capabilities = new TriggerCapabilities(actions, actionAccess, mock(io.ontomato.dataengine.service.WorkflowService.class),
+        mock(io.ontomato.dataengine.service.authorization.WorkflowStartAuthorization.class), "http://unused", "praxis-test-token");
     var action = new Action();
     action.setId("a");
     action.setName("Posting");
@@ -109,8 +110,8 @@ class PlatformScheduleTest extends PostgresTestDatabase {
     when(policy.policies(anyString(), eq(Set.of("schedule-role")))).thenReturn(List.of(
         new PolicyRef("schedule-role", "schedule-create", PolicyKind.OBJECT),
         new PolicyRef("schedule-role", "schedule-management", PolicyKind.MANAGEMENT)));
-    when(policy.objectGrants(any(), eq(Verb.CREATE), eq(Set.of("schedule-create"))))
-        .thenAnswer(call -> List.of(new ObjectGrant("schedule-create", call.getArgument(0), Verb.CREATE, null)));
+    when(policy.managementOperations(anyString(), eq(Set.of("schedule-management"))))
+        .thenReturn(Set.of(io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER));
     when(identity.interactiveLogin()).thenReturn(true);
     when(identity.issueKey(alice)).thenReturn("alice-key");
     when(identity.issueKey(bob)).thenReturn("bob-key");
@@ -205,6 +206,75 @@ class PlatformScheduleTest extends PostgresTestDatabase {
         "frequency", object("kind", "event"), "notifyEmail", null);
   }
 
+  private static ObjectNode publicEventInput(int maxPerMinute) {
+    return object("title", "Collect feedback",
+        "content", object(
+            "source", object("kind", "event",
+                "ingress", object("kind", "http", "access", "public", "maxPerMinute", maxPerMinute,
+                    "eventTypes", List.of("feedback.submitted"))),
+            "activation", object(
+                "kind", "agentMailbox",
+                "id", "agent-duty",
+                "instruction", "Register the feedback.")),
+        "frequency", object("kind", "event"), "notifyEmail", null);
+  }
+
+  private static String cloudEvent(UUID id, String type, String text) {
+    return object("specversion", "1.0", "id", id.toString(), "source", "report-skill", "type", type,
+        "data", object("text", text)).toString();
+  }
+
+  @Test
+  void publicHttpIngressAdmitsAnonymousEventsAsItsExecutorWithinItsLimitAndAnswersOnlyTheRun() throws Exception {
+    // Opening a trigger to anyone is publishing it beyond its author: it needs the trigger change operation.
+    var key = UUID.randomUUID();
+    assertThrows(ResponseStatusException.class, () -> tasks.create(key, publicEventInput(1), "en", true));
+    when(policy.managementOperations(anyString(), eq(Set.of("schedule-management"))))
+        .thenReturn(Set.of(io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER, PlatformTasks.CHANGE));
+    assertEquals("alice", tasks.create(key, publicEventInput(1), "en", true).task().path("reviewedBy").asText());
+    var larger = publicEventInput(1);
+    ((ObjectNode) larger.at("/content/source/ingress")).put("maxEventKiB", 128);
+    String configured = tasks.create(UUID.randomUUID(), larger, "en", true).task().path("id").asText();
+    String member = tasks.create(UUID.randomUUID(), eventInput(), "en", true).task().path("id").asText();
+    var language = mock(LangService.class);
+    when(language.get(anyString(), anyString())).thenReturn("at most {limit}");
+    var anonymous = MockMvcBuilders.standaloneSetup(new PlatformTaskController(tasks, language)).build();
+    auth(null);
+
+    UUID first = UUID.randomUUID();
+    for (int attempt = 0; attempt < 2; attempt++) {
+      // The same event sent again replays its run and does not use up the limit.
+      anonymous.perform(post("/platform/triggers/{id}/events", key).contentType(MediaType.APPLICATION_JSON)
+              .content(cloudEvent(first, "feedback.submitted", "Export is slow")))
+          .andExpect(status().isAccepted())
+          .andExpect(content().json("{\"id\":\"" + first + "\",\"status\":\"queued\"}", true));
+    }
+    assertEquals("alice", store.run(first).snapshot().executorId());
+    anonymous.perform(post("/platform/triggers/{id}/events", key).contentType(MediaType.APPLICATION_JSON)
+            .content(cloudEvent(UUID.randomUUID(), "feedback.submitted", "Charts are blank")))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.error.code").value("RATE_LIMITED"))
+        .andExpect(jsonPath("$.error.message").value("at most 1"));
+    anonymous.perform(post("/platform/triggers/{id}/events", key).contentType(MediaType.APPLICATION_JSON)
+            .content(cloudEvent(UUID.randomUUID(), "feedback.submitted", "x".repeat(TaskDefinition.DEFAULT_EVENT_KIB * 1024))))
+        .andExpect(status().isPayloadTooLarge())
+        .andExpect(jsonPath("$.error.code").value("EVENT_TOO_LARGE"));
+    anonymous.perform(post("/platform/triggers/{id}/events", configured).contentType(MediaType.APPLICATION_JSON)
+            .content(cloudEvent(UUID.randomUUID(), "feedback.submitted", "x".repeat(70 * 1024))))
+        .andExpect(status().isAccepted());
+    // A trigger that keeps its ingress for members still needs a signed-in caller.
+    anonymous.perform(post("/platform/triggers/{id}/events", member).contentType(MediaType.APPLICATION_JSON)
+            .content(cloudEvent(UUID.randomUUID(), "work.item.queued", "Queued")))
+        .andExpect(status().isUnauthorized());
+    auth(alice);
+    UUID signedIn = UUID.randomUUID();
+    http.perform(post("/platform/triggers/{id}/events", member).contentType(MediaType.APPLICATION_JSON)
+            .content(cloudEvent(signedIn, "work.item.queued", "Queued")))
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.snapshot.executorId").value("alice"));
+    assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM trigger_run", Integer.class));
+  }
+
   @Test
   void enabledEventTriggerDoesNotScheduleAWallClockRun() {
     var key = UUID.randomUUID();
@@ -248,7 +318,7 @@ class PlatformScheduleTest extends PostgresTestDatabase {
   void altersTargetAndRetainsSnapshotWhileManualDispatchUsesClicker() throws Exception {
     var body = appInput().put("executorId", "bob");
     var key = UUID.randomUUID();
-    when(policy.managementGroups("sales", Set.of("schedule-management"))).thenReturn(Map.of("trigger", ManagementOperations.Access.CHANGE));
+    when(policy.managementOperations("sales", Set.of("schedule-management"))).thenReturn(Set.of("trigger.lifecycle.change", io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER));
     var created = tasks.create(key, body, "en", false).task();
     assertEquals("PENDING_REVIEW", created.path("status").asText());
     String id = key.toString();
@@ -276,7 +346,7 @@ class PlatformScheduleTest extends PostgresTestDatabase {
     String id = key.toString();
     var publish = object("revision", 1, "status", "PUBLISHED");
     assertThrows(CapabilityDefinitions.Denied.class, () -> tasks.status(id, publish, "en"));
-    when(policy.managementGroups("sales", Set.of("schedule-management"))).thenReturn(Map.of("trigger", ManagementOperations.Access.CHANGE));
+    when(policy.managementOperations("sales", Set.of("schedule-management"))).thenReturn(Set.of("trigger.lifecycle.change", io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER));
     var published = tasks.status(id, publish, "en");
     assertEquals("alice", published.path("reviewedBy").asText());
     assertTrue(published.path("pause").isNull());
@@ -748,7 +818,7 @@ class PlatformScheduleTest extends PostgresTestDatabase {
     bobPermission.setFullData(true);
     when(permissions.getDataPermission("bob", "sales")).thenReturn(bobPermission);
     when(identity.dataPermission("sales", "bob")).thenReturn(bobPermission);
-    when(policy.managementGroups("sales", Set.of("schedule-management"))).thenReturn(Map.of("trigger", ManagementOperations.Access.CHANGE));
+    when(policy.managementOperations("sales", Set.of("schedule-management"))).thenReturn(Set.of("trigger.lifecycle.change", io.ontomato.dataengine.service.authorization.ObjectSave.TRIGGER));
     var target = new ObjectTarget("sales", Kind.ACTION, "a");
     when(subjects.resolveRoles("sales", "bob")).thenReturn(
         new RoleResolution(Set.of("poster"), Set.of("poster"), List.of(), Set.of(), Map.of(), false));
@@ -756,12 +826,13 @@ class PlatformScheduleTest extends PostgresTestDatabase {
     when(policy.objectGrants(target, Verb.EXECUTE, Set.of("posting")))
         .thenReturn(List.of(new ObjectGrant("posting", target, Verb.EXECUTE, GrantScope.ALL)));
     var authorization = new AuthorizationService(subjects, policy,
-        new ManagementOperations(List.of(new PlatformTasks.Operations())), null, null);
+        new ManagementOperations(List.of(new PlatformTasks.Operations(), new io.ontomato.dataengine.service.authorization.ObjectSave())), null, null);
     var definitions = new CapabilityDefinitions(authorization, identities);
     var actionAccess = new ActionAuthorization(authorization, mock(AdminService.class));
     var programs = new ABCProgramServiceImpl();
     var realActions = scheduledActionService(actionAccess, programs);
-    var capabilities = new TriggerCapabilities(realActions, actionAccess, mock(WorkflowService.class), definitions, "http://unused", "praxis-test-token");
+    var capabilities = new TriggerCapabilities(realActions, actionAccess, mock(WorkflowService.class),
+        mock(io.ontomato.dataengine.service.authorization.WorkflowStartAuthorization.class), "http://unused", "praxis-test-token");
     var service = new PlatformTasks(store, identities, identity, credentials, applications, capabilities, definitions, transactions);
     ReflectionTestUtils.setField(service, "configuredZone", "Asia/Shanghai");
     var key = UUID.randomUUID();
@@ -935,5 +1006,46 @@ class PlatformScheduleTest extends PostgresTestDatabase {
     tasks.delete(id.toString(), "\"1\"");
     assertFalse(references.referencesAction("a"));
     assertFalse(references.references("f"));
+  }
+
+  @Test
+  void cancellingTriggerRunLeavesErrorColumnsNullAcrossDatabaseListAndHistory() throws Exception {
+    var taskId = UUID.randomUUID().toString();
+    var definition = TaskDefinition.input(eventInput(), "Asia/Shanghai", false);
+    assertTrue(store.insert(taskId, "sales", "alice", "alice", List.of(), definition,
+        null, array(), "en", "PUBLISHED", "alice", null, true));
+    var runId = UUID.randomUUID();
+    var admitted = store.admitEvent(store.get(taskId, false), "alice", runId, "http", definition, null);
+    assertNotNull(admitted);
+
+    http.perform(post("/platform/triggers/{id}/runs/{runId}/cancel", taskId, runId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"reason\":\"Stopped by operator\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(runId.toString()))
+        .andExpect(jsonPath("$.status").value("cancelled"))
+        .andExpect(jsonPath("$.finishedAt").isNotEmpty())
+        .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()));
+
+    var row = jdbc.queryForMap("SELECT status, error_code, error_message, finished_at FROM trigger_run WHERE id = ?", runId);
+    assertEquals("cancelled", row.get("status"));
+    assertNull(row.get("error_code"));
+    assertNull(row.get("error_message"));
+    assertNotNull(row.get("finished_at"));
+
+    http.perform(get("/platform/triggers"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.tasks[0].id").value(taskId))
+        .andExpect(jsonPath("$.tasks[0].lastRun.id").value(runId.toString()))
+        .andExpect(jsonPath("$.tasks[0].lastRun.status").value("cancelled"))
+        .andExpect(jsonPath("$.tasks[0].lastRun.finishedAt").isNotEmpty())
+        .andExpect(jsonPath("$.tasks[0].lastRun.error").value(org.hamcrest.Matchers.nullValue()));
+
+    http.perform(get("/platform/triggers/{id}/runs", taskId))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.runs[0].id").value(runId.toString()))
+        .andExpect(jsonPath("$.runs[0].status").value("cancelled"))
+        .andExpect(jsonPath("$.runs[0].finishedAt").isNotEmpty())
+        .andExpect(jsonPath("$.runs[0].error").value(org.hamcrest.Matchers.nullValue()));
   }
 }

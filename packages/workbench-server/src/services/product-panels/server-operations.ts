@@ -1,3 +1,4 @@
+import { revokeApplicationShareLinkOperation } from "../applications/share-management-panel";
 import type { z } from "zod";
 import type { PanelDownloadFile } from "@ontomato/contracts/panel-download";
 import type { PanelAgentRunRef, PanelHumanOperationIntent, PanelOperationOutcome } from "@ontomato/contracts/panel-agent";
@@ -19,6 +20,7 @@ import type { AssistantOwner } from "../assistant/store";
 import type { AssistantCredentials } from "../../platform/agent-runtime/runtime";
 import type { OntologyElementRef } from "@ontomato/contracts/product-panels";
 import { externalMcpOperations } from "../mcp/external-mcp-panel";
+import { sandboxEgressOperations } from "../admin/sandbox-egress-panel";
 import { feedbackExportOperations } from "../admin/feedback-export-operation";
 import { agentDefinitionOperations } from "../assistant/definition-operation-owner";
 import { objectDetailOperations } from "./object-detail-operation-owner";
@@ -26,13 +28,14 @@ import { agentSessionOperations } from "../assistant/session-operation-owner";
 import { platformHomeOperations } from "../platform-home/panel-operations";
 import { ownerOperationCatalog } from "./owner-operation-catalog";
 import { deletePublishedApplicationOperation } from "./application-delete-operation";
-import { applicationPanelWriteOperation } from "./application-write-operations";
-import { declaredServerOperation, type SpecialWrite } from "./declared-operation-executor";
+import { applicationWriteOperations } from "./application-write-operations";
+import { declaredServerOperation } from "./declared-operation-executor";
 import { catalogTextFor, type BoundOperation, type OperationOwner } from "./owner-operation";
-import { governanceCompositeReads } from "../governance/composite-operation-reads";
-import { governanceCompositeWrites } from "../governance/object-permission-reads";
+import { governanceCompositeReadOperations } from "../governance/composite-operation-reads";
+import { governanceCompositeWriteOperations } from "../governance/object-permission-reads";
 import { diagnosisOperations } from "../ops-diagnosis/panel-operations";
 import { caseSetOperations } from "../ops-diagnosis/case-sets-panel";
+import { marketPanelOperations } from "../market/panel-capability";
 import { builderProjectOperations } from "../app-builder/project-operations";
 import { dashboardOperations } from "../dashboard/panel-operations";
 import { skillOperations } from "../skills/panel-operation-owner";
@@ -66,6 +69,7 @@ export interface PanelOperationHost {
   executor: PanelOperationActor;
   skillView?: AssistantSkillView;
   locale?: string;
+  location?: { protocol: string; headers: Record<string, unknown> };
   requestWorkbench(path: string, init: NonNullable<Parameters<typeof fetch>[1]>): Promise<Response>;
   request(path: string, init: NonNullable<Parameters<typeof fetch>[1]>, as?: "initiator"): Promise<Response>;
 }
@@ -131,7 +135,7 @@ interface OperationInputDescription {
   declared?: BoundOperation;
   managementPermissions?: readonly string[];
   secretFields?: readonly string[];
-  describeLocalInputSchema?(locale?: string): PanelOwnerOperationDescriptor["inputSchema"];
+  describeLocalInputSchema?(locale?: string, context?: PanelOperationFactsContext): PanelOwnerOperationDescriptor["inputSchema"];
   /** The input schema as owner facts give it; the platform reads them with the operation's availability. */
   inputForm?: PanelOperationInputForm;
 }
@@ -233,6 +237,7 @@ type ReadTarget = Extract<PanelOwnerOperationDescriptor["target"], { source: "in
 type ReadResult = z.infer<typeof panelReadOperationJsonResultSchema> | ({ kind: "file" } & PanelDownloadFile);
 
 export interface PanelReadServerOperation extends OperationInputDescription {
+  uploads?: readonly PanelUploadDeclaration[];
   handlerRef: string;
   binding: OntologyElementRef;
   labelKey?: string;
@@ -256,21 +261,21 @@ export type PanelServerOperation = PanelWriteServerOperation | PanelReadServerOp
 const javaOperationOwner: OperationOwner = {
   operations: ownerOperationCatalog.operations,
   text: catalogTextFor(ownerOperationCatalog.locales),
-  calls: { writes: governanceCompositeWrites },
 };
-
-const specialWrites = new Map<string, SpecialWrite>([
-  ["deletePublishedApplication", deletePublishedApplicationOperation],
-  ["applicationPanelWrite", applicationPanelWriteOperation],
-]);
 
 const registrations: readonly PanelServerOperation[] = [
   ...javaOperationOwner.operations.map(operation =>
-    declaredServerOperation(operation, javaOperationOwner, governanceCompositeReads, specialWrites)),
+    declaredServerOperation(operation, javaOperationOwner)),
+  ...governanceCompositeReadOperations,
+  ...governanceCompositeWriteOperations,
+  ...applicationWriteOperations,
+  deletePublishedApplicationOperation,
   ...agentSessionOperations,
   ...agentDefinitionOperations,
   ...platformHomeOperations,
   ...builderProjectOperations,
+  ...marketPanelOperations,
+  revokeApplicationShareLinkOperation,
   ...dashboardOperations,
   ...productCatalogOperations,
   ...objectDetailOperations,
@@ -278,6 +283,7 @@ const registrations: readonly PanelServerOperation[] = [
   ...diagnosisOperations,
   ...caseSetOperations,
   ...externalMcpOperations,
+  ...sandboxEgressOperations,
   ...skillOperations,
 ];
 const jsonSchema = (schema: z.ZodTypeAny) => cachedZodToJsonSchema(schema, { effectStrategy: "input" });
@@ -321,9 +327,9 @@ function requireDeclaredUploadInputs(handler: PanelServerOperation) {
   }
 }
 
-/** The declared file inputs of a single write action. */
+/** The declared file inputs of a single action. */
 export function panelOperationUploads(handler: PanelServerOperation): readonly PanelUploadDeclaration[] | undefined {
-  return handler.effect === "write" && handler.kind === "action" && handler.uploads?.length
+  return handler.kind === "action" && handler.uploads?.length
     ? handler.uploads
     : undefined;
 }
@@ -372,12 +378,13 @@ export async function describeServerOperation(handler: PanelServerOperation, loc
   target?: PanelOwnerOperationDescriptor["target"],
   inputSchema?: PanelOwnerOperationDescriptor["inputSchema"],
   uploads?: PanelOwnerOperationDescriptor["uploads"],
+  context?: PanelOperationFactsContext,
 ) {
   if (handler.inputForm && handler.inputForm.reads.length > 0 && inputSchema === undefined)
     throw new HttpError(422, `Operation '${handler.handlerRef}' needs owner input-schema facts`, "PANEL_OPERATION_READ_UNAVAILABLE");
   return describePanelOperationFromDeclaration(operationDeclaration(handler), {
     label: panelServerOperationLabel(handler, locale), slot, target,
-    inputSchema: inputSchema ?? handler.describeLocalInputSchema?.(locale),
+    inputSchema: inputSchema ?? handler.describeLocalInputSchema?.(locale, context),
     ...(uploads !== undefined && { uploads }),
     resultSchema: handler.declared?.resultSchema ?? runtimeJsonSchema(handler.resultSchema),
     ...(handler.effect === "read" && handler.describeResultSections && {

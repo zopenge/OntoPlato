@@ -1,3 +1,4 @@
+import { workbenchManagement, workbenchRoutePath } from "@ontomato/contracts/workbench-management";
 import { hasActivePresentationForRun, isLivePresentationEligibleRun } from "../../services/agent-host/presentation";
 import { randomUUID } from "node:crypto";
 import {
@@ -6,7 +7,7 @@ import {
   panelOperationDescriptorResponseSchema, panelOperationRefSchema, panelQuestionDispatchResponseSchema, panelUseRefSchema,
   panelUploadRequestSchema, readPanelOperationRequestSchema, readPanelOperationResponseSchema, updatePanelOperationSettingsRequestSchema,
 } from "@ontomato/contracts/panel-agent";
-import { PANEL_UPLOAD_MAX_BYTES, PANEL_UPLOADS_PATH, panelUploadReceiptSchema } from "@ontomato/contracts/panel-upload";
+import { PANEL_UPLOAD_MAX_BYTES, PANEL_UPLOAD_MAX_FILES, PANEL_UPLOADS_PATH, panelUploadResponseSchema } from "@ontomato/contracts/panel-upload";
 import { panelDownloadFileSchema } from "@ontomato/contracts/panel-download";
 import { agentSessionRefSchema } from "@ontomato/contracts/agent-channel";
 import { PREVIEW_WRITE_MESSAGE, PREVIEW_WRITE_FORBIDDEN } from "@ontomato/contracts/execution-context";
@@ -21,6 +22,7 @@ import {
 import { panelOperationStore } from "../../services/product-panels/operation-store";
 import { Router, type RequestHandler } from "express";
 import multer from "multer";
+import { boundedMultipartSelection } from "../utils/bounded-multipart";
 import { z } from "zod";
 import {
   APPLICATION_OPEN_PATH, applicationEntryResolutionQuerySchema,
@@ -57,8 +59,10 @@ import { authorizeDefinitionStream, requirePanelDefinitions, snapshotPanelDefini
 import type { createChartProjectionService } from "../../services/product-panels/chart-sources";
 import { readRegisteredPanelEntry } from "../../services/product-panels/application-use";
 import { openApplicationDefinitions } from "../../services/product-panels/open-entry";
-import { applicationAssetsStore } from "../../services/application-assets/store";
+import { resolvePanelAssetContext } from "../../services/application-assets/panel-assets";
 import { scanPanelContentAssetReferences, type ApplicationAssetManifest } from "@ontomato/contracts/application-assets";
+import { platformHomeStore } from "../../services/platform-home/store";
+import { admitEntryViaJava } from "../../services/product-panels/java-panel-reads";
 import { panelConfirmation } from "../../services/product-panels/confirmation";
 import { runForOwner } from "../../services/assistant/execution";
 import { RuntimeClient } from "../../infrastructure/agent-runtime/client";
@@ -83,6 +87,7 @@ function renderPanelJson(
   panel: ProductPanel, projections: ProductPanelResponse["projections"],
   domainComponents: ProductPanelResponse["domainComponents"],
   applicationAssets?: ApplicationAssetManifest,
+  assetApplicationId?: string,
 ) {
   const fields = [`"panel":${renderDefinitionJson(panel)}`];
   if (projections !== undefined) {
@@ -97,6 +102,9 @@ function renderPanelJson(
   if (domainComponents !== undefined) fields.push(`"domainComponents":${JSON.stringify(domainComponents)}`);
   if (applicationAssets !== undefined && Object.keys(applicationAssets).length > 0) {
     fields.push(`"applicationAssets":${JSON.stringify(applicationAssets)}`);
+  }
+  if (assetApplicationId !== undefined) {
+    fields.push(`"assetApplicationId":${JSON.stringify(assetApplicationId)}`);
   }
   return `{${fields.join(",")}}`;
 }
@@ -121,16 +129,16 @@ export const productPanelOpeningRouter = Router();
 productPanelOpeningRouter.get(APPLICATION_OPEN_PATH.slice("/product-panels".length), wrap(async (req, res) => {
   const ref = applicationEntryResolutionQuerySchema.parse(req.query);
   const credentials = { token: getTokenFromRequest(req), apiKey: getApiKeyFromRequest(req), locale: resolveLocale(getLocaleFromRequest(req)) };
-  const { owner, entry, frame, content, projections, componentUsable, applicationAssets } = await openApplicationDefinitions(ref, credentials);
+  const { owner, entry, frame, content, projections, componentUsable } = await openApplicationDefinitions(ref, credentials);
   await runWithLogContext(owner, async () => {
     const render = async (root: typeof content) => {
       if (!root) return "null";
-      const { panel, projectionIds } = root;
+      const { panel, projectionIds, applicationAssets, assetApplicationId } = root;
       const [bundled, components] = await Promise.all([
         readBundledPanelProjections(owner, credentials, projectionIds, { records: projections, componentUsable }),
-        readPanelDomainComponents({ domainId: panel.domainId, credentials, componentUsable }, panel.manifest.components),
+        readPanelDomainComponents({ domainId: panel.domainId, viewerDomainId: owner.domainId, credentials, componentUsable }, panel.manifest.components),
       ]);
-      return renderPanelJson(panel, bundled, components, applicationAssets);
+      return renderPanelJson(panel, bundled, components, applicationAssets, assetApplicationId);
     };
     const [frameJson, contentJson] = await Promise.all([render(frame), render(content)]);
     res.set("Cache-Control", "no-store").type("json")
@@ -181,15 +189,30 @@ productPanelsRouter.get("/:id", wrap(async (req, res) => {
   if (use && !frameConversation && (!isApplicationPanelUse(use) || use.panelId !== id))
     throw new HttpError(404, "This entry does not use the requested panel", "PANEL_ENTRY_UNAVAILABLE");
   const needsAssets = "source" in query && scanPanelContentAssetReferences(panel.content).all.length > 0;
-  const [projections, domainComponents, applicationAssets] = await Promise.all([
+  const resolveAssetsIfAdmitted = async () => {
+    if (!("source" in query) || !needsAssets) return null;
+    const isPersonalHome = query.source === "registered" && query.applicationId === "home" && query.useId === "home";
+    const homePanelId = isPersonalHome ? await platformHomeStore.homePanelId(owner) : null;
+    if (isPersonalHome && homePanelId !== panel.id) return null;
+    const decision = await admitEntryViaJava(
+      { applicationId: query.applicationId, useId: query.useId, ...(homePanelId !== null && { panelId: homePanelId }) },
+      credentials,
+    );
+    if (decision.status !== "ready") return null;
+    return resolvePanelAssetContext(owner.domainId, query.applicationId, panel, { useOwningApplication: isPersonalHome });
+  };
+  const [projections, domainComponents, assetContext] = await Promise.all([
     query.includeProjections === "1"
       ? readBundledPanelProjections(owner, credentials, bundledPanelProjectionIds(panel, use && isApplicationPanelUse(use) ? use.inputs : undefined)) : undefined,
-    panel.manifest?.components ? readPanelDomainComponents({ domainId: panel.domainId, credentials }, panel.manifest.components) : undefined,
-    needsAssets ? applicationAssetsStore.listManifest(owner.domainId, query.applicationId) : undefined,
+    panel.manifest?.components ? readPanelDomainComponents({ domainId: panel.domainId, viewerDomainId: owner.domainId, credentials }, panel.manifest.components) : undefined,
+    resolveAssetsIfAdmitted(),
   ]);
-  res.type("json").send(renderPanelJson(panel, projections, domainComponents, applicationAssets));
+  const assetApplicationId = "source" in query && assetContext && assetContext.assetApplicationId !== query.applicationId
+    ? assetContext.assetApplicationId
+    : undefined;
+  res.type("json").send(renderPanelJson(panel, projections, domainComponents, assetContext?.applicationAssets, assetApplicationId));
 }));
-productPanelsRouter.put("/:id", wrap(async (req, res) => {
+productPanelsRouter.put(workbenchRoutePath(workbenchManagement.panelSave.routes.save, "/api/product-panels"), wrap(async (req, res) => {
   const c = context(req), { id } = domainProductIdParamsSchema.parse(req.params);
   const { revision, publicationAccess, ...input } = parseRegistration(registerProductPanelRequestSchema, req.body, `Panel '${id}'`);
   const panel = await saveCurrentPanel(c.owner, c.credentials, id, input, revision, publicationAccess);
@@ -243,7 +266,7 @@ productProjectionsRouter.get("/:id", wrap(async (req, res) => {
     : undefined;
   res.type("json").send(`{${renderProjectionFields(projection, domainComponent)}}`);
 }));
-productProjectionsRouter.put("/:id", wrap(async (req, res) => {
+productProjectionsRouter.put(workbenchRoutePath(workbenchManagement.projectionSave.routes.save, "/api/product-projections"), wrap(async (req, res) => {
   const c = context(req), { id } = domainProductIdParamsSchema.parse(req.params);
   const branch = req.body?.componentId === METRIC_CHART_COMPONENT ? 1 : 0;
   const request = parseRegistration(registerProductProjectionRequestSchema, req.body, `Projection '${id}'`, branch);
@@ -272,7 +295,7 @@ panelOperationsRouter.get("/panel-operations/descriptor", wrap(async (req, res) 
 panelOperationsRouter.post("/panel-operations/read", wrap(async (req, res) => {
   const { owner, credentials } = context(req);
   const input = readPanelOperationRequestSchema.parse(req.body);
-  const result = await readPanelOperation(owner, credentials, input);
+  const result = await readPanelOperation(owner, credentials, input, { protocol: req.protocol, headers: req.headers });
   if (result.kind !== "file") {
     res.json(readPanelOperationResponseSchema.parse(result));
     return;
@@ -291,10 +314,7 @@ panelOperationsRouter.post("/panel-operations/read", wrap(async (req, res) => {
   }).send(body);
 }));
 
-// The owner's own limit is checked after the operation is known; this only bounds what is read into memory.
-const pickedFile = multer({
-  storage: multer.memoryStorage(), defParamCharset: "utf8", limits: { fileSize: PANEL_UPLOAD_MAX_BYTES, files: 1, fields: 3 },
-}).single("file");
+const pickedFile = boundedMultipartSelection("file", PANEL_UPLOAD_MAX_BYTES, PANEL_UPLOAD_MAX_FILES, 3);
 const readPickedFile: RequestHandler = (req, res, next) => pickedFile(req, res, error => {
   if (error instanceof multer.MulterError)
     next(error.code === "LIMIT_FILE_SIZE"
@@ -321,8 +341,8 @@ panelOperationsRouter.post(PANEL_UPLOADS_PATH, readPickedFile, wrap(async (req, 
     ...(input !== undefined && { input }),
     ...(target !== undefined && { target }),
   });
-  const picked = req.file && { name: req.file.originalname, bytes: req.file.buffer };
-  res.json(panelUploadReceiptSchema.parse(await stagePanelUpload(owner, credentials, request.operation, picked, {
+  const picked = (req.files as Express.Multer.File[]).map(file => ({ name: file.originalname, bytes: file.buffer }));
+  res.json(panelUploadResponseSchema.parse(await stagePanelUpload(owner, credentials, request.operation, picked, {
     input: request.input,
     target: request.target,
   })));

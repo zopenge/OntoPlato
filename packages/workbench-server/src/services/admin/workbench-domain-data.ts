@@ -14,9 +14,6 @@ export interface WorkbenchDomainTableSpec {
 /**
  * Single source of truth for every workbench-server table's domain ownership.
  * Ordered child-before-parent for foreign-key-safe deletion in one transaction.
- * Note: product_panel_entry_dependencies and product_bound_entry_panel_dependencies store
- * global built-in rows under domain_id = ''; deleting WHERE domain_id = $1 with a validated
- * non-empty domainId preserves those built-in rows.
  */
 export const WORKBENCH_DOMAIN_TABLES: readonly WorkbenchDomainTableSpec[] = [
   {
@@ -50,14 +47,6 @@ export const WORKBENCH_DOMAIN_TABLES: readonly WorkbenchDomainTableSpec[] = [
   },
   { table: "product_home", deleteSql: (t) => `DELETE FROM ${t("product_home")} WHERE domain_id=$1` },
   { table: "product_user_overlays", deleteSql: (t) => `DELETE FROM ${t("product_user_overlays")} WHERE domain_id=$1` },
-  {
-    table: "product_panel_entry_dependencies",
-    deleteSql: (t) => `DELETE FROM ${t("product_panel_entry_dependencies")} WHERE domain_id=$1`,
-  },
-  {
-    table: "product_bound_entry_panel_dependencies",
-    deleteSql: (t) => `DELETE FROM ${t("product_bound_entry_panel_dependencies")} WHERE domain_id=$1`,
-  },
   { table: "panel_operation_intents", deleteSql: (t) => `DELETE FROM ${t("panel_operation_intents")} WHERE domain_id=$1` },
   {
     table: "panel_operation_settings",
@@ -71,6 +60,9 @@ export const WORKBENCH_DOMAIN_TABLES: readonly WorkbenchDomainTableSpec[] = [
   },
   { table: "app_builder_projects", deleteSql: (t) => `DELETE FROM ${t("app_builder_projects")} WHERE domain_id=$1` },
   { table: "application_assets", deleteSql: (t) => `DELETE FROM ${t("application_assets")} WHERE domain_id=$1` },
+  { table: "application_file_access", deleteSql: (t) => `DELETE FROM ${t("application_file_access")} WHERE domain_id=$1` },
+  { table: "application_files", deleteSql: (t) => `DELETE FROM ${t("application_files")} WHERE domain_id=$1` },
+  { table: "application_file_spaces", deleteSql: (t) => `DELETE FROM ${t("application_file_spaces")} WHERE domain_id=$1` },
   { table: "definition_triggers", deleteSql: (t) => `DELETE FROM ${t("definition_triggers")} WHERE domain_id=$1` },
   { table: "business_definitions", deleteSql: (t) => `DELETE FROM ${t("business_definitions")} WHERE domain_id=$1` },
   {

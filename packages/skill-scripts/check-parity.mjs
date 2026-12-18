@@ -7,10 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  SKILL_SUPPORTED_LOCALES,
-  ontoplatoSkillConfigSchema,
-} from "@ontomato/contracts/agent-runtime-skills";
+import { ontoplatoSkillConfigSchema } from "@ontomato/contracts/agent-runtime-skills";
 import { parse as parseYaml } from "yaml";
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -34,12 +31,17 @@ export const EXPECTED_SKILLS = [
   "ontoplato-demo",
   "ontoplato-data-retrieval",
   "ontoplato-domain-config",
+  "ontoplato-engine-adapter-builder",
+  "ontoplato-feedback",
+  "ontoplato-identity-plugin-builder",
   "ontoplato-knowledge-governance",
   "ontoplato-knowledge-submit",
   "ontoplato-model-builder",
   "ontoplato-ops-diagnosis",
   "ontoplato-page-operator",
+  "ontoplato-panel-builder",
   "ontoplato-permission",
+  "ontoplato-product-guide",
   "ontoplato-query",
   "ontoplato-report",
   "ontoplato-workflow-admin",
@@ -54,8 +56,8 @@ export const EXPECTED_MANIFEST_SKILLS = new Set([
   "ontoplato-knowledge-submit",
   "ontoplato-ops-diagnosis",
   "ontoplato-page-operator",
+  "ontoplato-panel-builder",
   "ontoplato-query",
-  "ontoplato-report",
 ]);
 
 export const RUNTIME_ONLY_ARTIFACTS = new Set([
@@ -171,26 +173,19 @@ function validateOntoplatoJson(filePath, skillId, errors) {
     }
     seenCallbacks.add(cb);
   }
-  // Built-in skills must ship every supported platform locale on each declared shortcut.
-  for (const shortcut of config.shortcuts) {
-    for (const field of ["label", "prompt"]) {
-      const map = shortcut[field];
-      for (const locale of SKILL_SUPPORTED_LOCALES) {
-        if (typeof map[locale] !== "string" || !map[locale].trim()) {
-          errors.push(`${relPath}: shortcut "${shortcut.id}" ${field} missing locale "${locale}"`);
-        }
-      }
-    }
-  }
   if (!EXPECTED_MANIFEST_SKILLS.has(skillId)) {
     errors.push(`${relPath}: ontoplato.json is not allowed for ${skillId}`);
   }
 }
 
+// Generated from docs/{zh,en}/ by build.mjs; bilingual parity is gated by scripts/docs/check-parity.py.
+const GENERATED_PRODUCT_DOCS_PREFIX = "ontoplato-product-guide/references/docs/";
+
 function collectMarkdownHashes(zhFiles) {
   const entries = {};
   for (const rel of zhFiles) {
     if (!rel.toLowerCase().endsWith(".md")) continue;
+    if (rel.startsWith(GENERATED_PRODUCT_DOCS_PREFIX)) continue;
     entries[rel] = sha256File(path.join(ZH_ROOT, rel), true);
   }
   return entries;

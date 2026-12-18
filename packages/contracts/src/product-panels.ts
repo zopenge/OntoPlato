@@ -1,3 +1,4 @@
+import { isDomainOwnedComponent } from "./component-reference";
 import {
   id, path, applicationPanelUsePathSchema, productNameSchema, editableDefinitionFields,
   applicationPanelUseSchema, type ApplicationPanelUse, type BuiltinNativeEntry,
@@ -9,26 +10,26 @@ import { z } from "zod";
 import { platformErrorBodySchema } from "./error-body";
 import { initialEntryRootSchema } from "./entry-dependencies";
 import { firstPublicationAccessSchema } from "./object-publication";
-import { domainComponentIdSchema, domainComponentRuntimeSchema } from "./domain-component-runtime";
+import { domainComponentRuntimeSchema, panelTemplateComponentsSchema } from "./domain-component-runtime";
 import { runtimeSkillRefSchema } from "./agent-runtime-skills";
 import {
   panelChildObjectIdentitySchema, panelFormTargetSchema, panelManifestSchema, panelMessageKeySchema,
   panelObjectRefSchema, panelThemeOverridesSchema,
 } from "./panel-manifest";
 import {
-  directProjectionPortsSchema, directReadDeclaration, panelReadParameterId, validateDirectProjection,
+  directProjectionPortsSchema, directReadDeclaration, mappedProjectionOperationBindingSchema, panelLocalOperationNameSchema, panelReadParameterId, validateDirectProjection,
   type DirectProjectionPorts,
 } from "./panel-projection";
 import { METRIC_VIEW, platformObjectTypes, platformOperationOwners } from "./platform-object-types";
 import { applicationAssetManifestSchema } from "./application-assets";
-import { applicationMetadataSchema } from "./application-metadata";
+import { applicationCategorySchema, applicationMetadataSchema } from "./application-metadata";
 import { domainApplicationIconSchema } from "./application-icons";
 import { pageSkillContextSchema } from "./page-context";
 import { type RuntimeJsonValue } from "./agent-runtime-values";
 import { dashboardCardRequestSchema, dashboardChartFileSchema } from "./dashboard";
 import { productCatalogCursorSchema } from "./product-catalog-query";
 import {
-  builtinProductIdSchema, domainProductIdParamsSchema, domainProductIdSchema, isDomainComponentId,
+  builtinProductIdSchema, domainProductIdParamsSchema, domainProductIdSchema,
 } from "./product-record-id";
 export {
   applicationPanelUsePathSchema, productVisibilitySchema, type ProductVisibility,
@@ -149,6 +150,10 @@ function validateBuiltinProjection(projection: DirectProjectionPorts, ctx: z.Ref
     }
   }
   for (const [name, binding] of Object.entries(projection.operations ?? {})) {
+    if ("unmappedInput" in binding) {
+      reject(["operations", name, "unmappedInput"]);
+      continue;
+    }
     if (binding.operation.kind === "Action") reject(["operations", name, "operation", "id"]);
     if (binding.target && "literal" in binding.target) reject(["operations", name, "target", "literal"]);
     for (const [param, value] of Object.entries(binding.params ?? {})) {
@@ -163,8 +168,10 @@ function validateBuiltinProjection(projection: DirectProjectionPorts, ctx: z.Ref
 
 const builtinProjectionDefinition = projectionDefinition.extend({
   visibility: builtinVisibility,
+  operations: z.record(panelLocalOperationNameSchema, mappedProjectionOperationBindingSchema).optional(),
+  marketInputNames: z.never().optional(),
   componentId: projectionDefinition.shape.componentId.refine(
-    componentId => !isDomainComponentId(componentId), domainProjectionBinding("componentId"),
+    componentId => !isDomainOwnedComponent(componentId), domainProjectionBinding("componentId"),
   ),
 });
 export const builtinProductProjectionInputSchema = builtinProjectionDefinition.superRefine(validateBuiltinProjection);
@@ -249,8 +256,8 @@ function validateBuiltinPanel(panel: PanelDefinitionContent, ctx: z.RefinementCt
   for (const [name, state] of Object.entries(panel.manifest.state)) {
     if (state.default !== undefined && containsObjectIdentity(state.default)) reject(["manifest", "state", name, "default"]);
   }
-  for (const name of Object.keys(panel.manifest.components ?? {})) {
-    reject(["manifest", "components", name]);
+  for (const [name, componentId] of Object.entries(panel.manifest.components ?? {})) {
+    if (isDomainOwnedComponent(componentId)) reject(["manifest", "components", name]);
   }
 }
 
@@ -461,9 +468,11 @@ export const productPanelResponseSchema = z.object({
   panel: currentPanelRecordSchema,
   projections: z.record(id, bundledPanelProjectionSchema).optional(),
   /** Author-registered components declared in `panel.manifest.components` for direct template/slot rendering. */
-  domainComponents: z.record(domainComponentIdSchema, domainComponentRuntimeSchema).optional(),
-  /** Current published asset manifest for the consuming application, when read in an application context. */
+  domainComponents: panelTemplateComponentsSchema.optional(),
+  /** Current published asset manifest for the application serving this panel's static assets. */
   applicationAssets: applicationAssetManifestSchema.optional(),
+  /** Application whose published static assets serve this panel when different from the hosting entry's application. */
+  assetApplicationId: id.optional(),
 }).strict();
 export type ProductPanelResponse = z.infer<typeof productPanelResponseSchema>;
 
@@ -692,6 +701,8 @@ export const registerApplicationPanelUsesRequestSchema = z.object({
   initialOpenEntryIds: z.array(applicationPanelUseSchema.shape.id).optional(),
   /** Whether the application allows standalone open (`standalone=1`) and exposes an external link; defaults to true. */
   allowStandalone: z.boolean().optional(),
+  /** Optional application gallery category (`business` when omitted). */
+  category: applicationCategorySchema.optional(),
   ...applicationEntrySettings,
 }).strict();
 export type RegisterApplicationPanelUsesRequest = z.infer<typeof registerApplicationPanelUsesRequestSchema>;

@@ -143,7 +143,7 @@ test("Codex installed as an npm shim is detected on PATH and by explicit path", 
 test("PI preflight requires the SDK bundle loaded by the runtime adapter", async t => {
   const { loadWin10Config, checkWin10Tools } = await import("./dev-win10.mjs");
   const root = checkout(t);
-  const pi = join(root, "packages/agent-runtime/node_modules/@earendil-works/pi-coding-agent");
+  const pi = join(root, "packages/agent-runtime/src/adapters/pi/node_modules/@earendil-works/pi-coding-agent");
   mkdirSync(join(pi, "dist"), { recursive: true });
   writeFileSync(join(pi, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", main: "./dist/index.js", version: "1.4.0" }));
   writeFileSync(join(pi, "dist/index.js"), "");
@@ -153,6 +153,9 @@ test("PI preflight requires the SDK bundle loaded by the runtime adapter", async
   });
   const { errors } = checkWin10Tools(config);
   assert.ok(errors.some(error => error.includes(join("bundle", "index.js"))));
+  mkdirSync(join(pi, "dist/bundle"));
+  writeFileSync(join(pi, "dist/bundle/index.js"), "");
+  assert.ok(checkWin10Tools(config).found.some(line => line.startsWith("PI:")));
 });
 
 test("incomplete pgvector installation needs the library as well as the SQL files", async t => {

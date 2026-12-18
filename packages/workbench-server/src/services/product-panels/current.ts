@@ -1,4 +1,3 @@
-import { fixedProductAllows } from "@ontomato/contracts/fixed-product-access";
 import { themeOverrideProblems } from "@ontomato/design-tokens/theme-overrides";
 import {
   extractPanelReferenceEdges,
@@ -46,10 +45,11 @@ import { configuredAssistantSkills } from "../assistant/skill-selection";
 import { skillsDeclareCallback } from "../assistant/skills";
 import { resolveDefaultAgent } from "../assistant/default-agents";
 import { collectReferences, findPanelUsers, validateCurrentProductReferences } from "./references";
-import { validateProjectionComponent } from "./component-catalogue";
+import { requireProjectionComponentUse, validateProjectionComponent } from "./component-catalogue";
 import { panelDefinition, projectionDefinition } from "./render-definitions";
-import { declaredProjectionAgents, entryDependencyCompiler, storedPanelAuthoringDefinition } from "./entry-dependency-compiler";
-import { compileRegisteredPanelRoots, updatePanelDependencies } from "./entry-dependency-store";
+import { declaredProjectionAgents } from "./projection-conversation-targets";
+import { storedPanelAuthoringDefinition } from "./stored-panel-definition";
+import { readCandidateEntryDependencies } from "./entry-dependencies";
 
 type CurrentDefinition = ProductPanelInput | ProductProjectionInput;
 
@@ -131,10 +131,9 @@ export async function readCurrentContentInRange(
 }
 
 export async function readPanelManagementAccess(owner: ProductOwner, credentials: AssistantCredentials, row: CurrentProductRow) {
-  if (row.domainId === null) return { allowed: fixedProductAllows("PANEL", "USE"), editable: false };
   const panel = currentDefinition("panel", row, owner.domainId);
   const [view, edit] = await decideObjects([{ ...panel, verb: "VIEW" }, { ...panel, verb: "EDIT" }], credentials);
-  return { allowed: view.allowed, editable: edit.allowed };
+  return { allowed: view.allowed, editable: row.domainId !== null && edit.allowed };
 }
 export async function readCurrentProjection(owner: ProductOwner, credentials: AssistantCredentials, id: string, reportMissingToAuthor = false) {
   const { row, editable } = await readCurrentRecord(owner, credentials, "projection", id, reportMissingToAuthor);
@@ -209,14 +208,16 @@ export async function requireDirectPanelMember(owner: ProductOwner, credentials:
   if (!("projectionId" in member.target))
     throw new HttpError(422, "The member does not reference a fixed projection", "PANEL_MEMBER_TARGET_UNSUPPORTED");
   const row = await requireCurrentProduct(owner, credentials, "projection", member.target.projectionId, "use");
-  return { member, projection: productProjectionSchema.parse(currentProductRecord(row, false)) };
+  const projection = productProjectionSchema.parse(currentProductRecord(row, false));
+  await requireProjectionComponentUse(owner, credentials, projection);
+  return { member, projection };
 }
 
 async function currentForSave(owner: ProductOwner, credentials: AssistantCredentials, kind: CurrentProductKind, id: string, revision: number) {
   domainProductIdSchema.parse(id);
   const existing = await findCurrentProduct(owner.domainId, kind, id);
   if (existing) await requireObject({ ...currentDefinition(kind, existing, owner.domainId), verb: "EDIT" }, credentials);
-  else await requireObject({ create: toGovernedKind(kind) }, credentials);
+  await requireObject({ save: toGovernedKind(kind) }, credentials);
   if ((existing?.revision ?? 0) !== revision) throw new HttpError(409, "Definition changed; reload before saving", "PRODUCT_CONFLICT");
   return existing;
 }
@@ -237,7 +238,7 @@ export async function validateProjectionForSave(
         tForLocale(credentials.locale, "panels.productCatalog.validation.projectionAgentNotFound", params),
         "INVALID_PANEL_REFERENCE",
         params,
-        { params },
+        { localized: true, params },
       );
     }
   }
@@ -273,7 +274,6 @@ export async function insertCurrentProduct(
   } catch (error) {
     translateStorageWriteConflict(error, kind, id);
   }
-  await updatePanelDependencies(client, owner.domainId, kind, id);
   return row;
 }
 
@@ -306,7 +306,6 @@ async function save(owner: ProductOwner, credentials: AssistantCredentials, kind
     } catch (error) {
       translateStorageWriteConflict(error, kind, id);
     }
-    await updatePanelDependencies(client, owner.domainId, kind, id);
     return row;
   };
   if (client) return currentProductRecord(await write(client), true);
@@ -357,7 +356,8 @@ type ApplicationReferences = (ApplicationPanelReferencesRequest & { registrant: 
   | (Omit<ApplicationPanelReferencesRequest, "domainId"> & { domainId: null });
 
 /** Validate a domain declaration for its registrant, or a built-in declaration at startup. */
-export async function validateApplicationPanelReferences(request: ApplicationReferences, locale?: string, client?: PoolClient) {
+export async function validateApplicationPanelReferences(request: ApplicationReferences, locale?: string, client?: PoolClient,
+  proposed?: { panels: ReadonlyMap<string, ProductPanelInput>; projections: ReadonlyMap<string, ProductProjectionInput> }) {
   const { domainId, framePanelId, uses, delivery, theme, frameConversationEntryIds } = request;
   const effectiveLocale = locale ?? ("registrant" in request ? request.registrant.locale : undefined);
   if (theme) {
@@ -372,21 +372,22 @@ export async function validateApplicationPanelReferences(request: ApplicationRef
         }),
         "INVALID_PANEL_THEME",
         params,
-        { params },
+        { localized: true, params },
       );
     }
   }
   if (framePanelId === undefined && !uses.length && !delivery.panels.length && !delivery.projections.length
     && !frameConversationEntryIds?.length) return;
-  if (client) return validateApplicationReferences(client, request, effectiveLocale);
+  if (client) return validateApplicationReferences(client, request, effectiveLocale, proposed);
   await transaction(async client => {
     if (domainId !== null) await lockProducts(client, { domainId });
-    await validateApplicationReferences(client, request, effectiveLocale);
+    await validateApplicationReferences(client, request, effectiveLocale, proposed);
   });
 }
 
 async function validateApplicationReferences(client: PoolClient,
-  request: ApplicationReferences, locale?: string) {
+  request: ApplicationReferences, locale?: string,
+  proposed?: { panels: ReadonlyMap<string, ProductPanelInput>; projections: ReadonlyMap<string, ProductProjectionInput> }) {
   const { domainId, framePanelId, uses, delivery } = request;
   const panels = new Map<string, Pick<ProductPanel, "manifest" | "content">>();
   const projections = new Set<string>();
@@ -394,8 +395,9 @@ async function validateApplicationReferences(client: PoolClient,
   const pending = new Set(uses.map(use => use.panelId));
   if (framePanelId !== undefined) pending.add(framePanelId);
   if (frameConversationEntryIds.length) pending.add(PLATFORM_CONVERSATION_PANEL_ID);
-  const roots = await findCurrentProducts(domainId, "panel", [...pending]);
-  const rootRows = [...pending].map(panelId => {
+  const storedRoots = [...pending].filter(id => !proposed?.panels.has(id));
+  const roots = await findCurrentProducts(domainId, "panel", storedRoots);
+  const rootRows = storedRoots.map(panelId => {
     const row = roots.get(panelId);
     if (!row) throw missingApplicationPanel(panelId, locale);
     return row;
@@ -410,23 +412,26 @@ async function validateApplicationReferences(client: PoolClient,
           tForLocale(locale, "panels.productCatalog.validation.panelUseForbidden", { panelId }),
           decision.code,
           { panelId },
-          { params: { panelId } },
+          { localized: true, params: { panelId } },
         );
       }
     }
   }
   for (const panelId of pending) {
-    const row = roots.get(panelId) ?? await findCurrentProduct(domainId, "panel", panelId);
-    if (!row) throw missingApplicationPanel(panelId, locale);
-    const definition = storedPanelAuthoringDefinition(row.definition);
-    const panel = (row.domainId === null ? builtinProductPanelInputSchema : productPanelInputSchema).parse(definition);
+    let panel: Pick<ProductPanel, "manifest" | "content" | "name"> | undefined = proposed?.panels.get(panelId);
+    if (!panel) {
+      const row = roots.get(panelId) ?? await findCurrentProduct(domainId, "panel", panelId);
+      if (!row) throw missingApplicationPanel(panelId, locale);
+      const definition = storedPanelAuthoringDefinition(row.definition);
+      panel = (row.domainId === null ? builtinProductPanelInputSchema : productPanelInputSchema).parse(definition);
+    }
     panels.set(panelId, panel);
     for (const { target } of collectReferences(panel, new Map())) {
       (target.kind === "panel" ? pending : projections).add(target.id);
     }
   }
 
-  const projectionRows = await findCurrentProducts(domainId, "projection", [...projections]);
+  const projectionRows = await findCurrentProducts(domainId, "projection", [...projections].filter(id => !proposed?.projections.has(id)));
   const chatProjectionIds = new Set(
     [...projectionRows.values()]
       .filter(row => {
@@ -436,6 +441,9 @@ async function validateApplicationReferences(client: PoolClient,
       })
       .map(row => row.id),
   );
+  for (const [id, definition] of proposed?.projections ?? []) {
+    if (definition.componentId === AGENT_CHAT_COMPONENT) chatProjectionIds.add(id);
+  }
   function panelContainsAgentChat(panelId: string, seen = new Set<string>()): boolean {
     if (seen.has(panelId)) return false;
     seen.add(panelId);
@@ -452,10 +460,11 @@ async function validateApplicationReferences(client: PoolClient,
       400,
       tForLocale(locale, "panels.productCatalog.validation.frameConversationPanelRequired"),
       "INVALID_FRAME_CONVERSATION_ENTRY",
+      undefined,
+      { localized: true },
     );
   }
   const frame = framePanelId === undefined ? undefined : panels.get(framePanelId)!;
-  const compile = entryDependencyCompiler(client, domainId);
   let definitions: Awaited<ReturnType<typeof assistantStore.agents>> | undefined;
   for (const use of uses) {
     const entryHasAgentChat = chatProjectionIds.size > 0 && panelContainsAgentChat(use.panelId);
@@ -466,7 +475,7 @@ async function validateApplicationReferences(client: PoolClient,
         tForLocale(locale, "panels.productCatalog.validation.entryDualAgentChat", params),
         "INVALID_PANEL_ENTRY_DUAL_AGENT_CHAT",
         params,
-        { params },
+        { localized: true, params },
       );
     }
     if (entryHasAgentChat && use.pageComposer !== "none") {
@@ -476,7 +485,7 @@ async function validateApplicationReferences(client: PoolClient,
         tForLocale(locale, "panels.productCatalog.validation.entryPageComposerRequired", params),
         "INVALID_PANEL_ENTRY_PAGE_COMPOSER",
         params,
-        { params },
+        { localized: true, params },
       );
     }
     const { state } = panels.get(use.panelId)!.manifest;
@@ -488,7 +497,7 @@ async function validateApplicationReferences(client: PoolClient,
           tForLocale(locale, "panels.productCatalog.validation.entryInputRequiresFrame", params),
           "INVALID_PANEL_ENTRY_INPUT",
           params,
-          { params },
+          { localized: true, params },
         );
       }
       const field = state[name];
@@ -502,11 +511,20 @@ async function validateApplicationReferences(client: PoolClient,
           tForLocale(locale, "panels.productCatalog.validation.entryInputIncompatible", params),
           "INVALID_PANEL_ENTRY_INPUT",
           params,
-          { params },
+          { localized: true, params },
         );
       }
     }
-    if (use.inputs && Object.keys(use.inputs).length) await compile(use.panelId, use.inputs);
+    if (!proposed && domainId !== null && use.inputs && Object.keys(use.inputs).length) {
+      await readCandidateEntryDependencies(domainId, [{
+        entryId: use.id,
+        roots: {
+          panelIds: [use.panelId],
+          agentIds: [],
+          boundPanelRoot: { panelId: use.panelId, inputs: use.inputs, alsoUnbound: false },
+        },
+      }]);
+    }
 
     const { defaultAgent } = use;
     if (!defaultAgent || domainId === null) continue;
@@ -518,7 +536,7 @@ async function validateApplicationReferences(client: PoolClient,
       tForLocale(locale, `panels.productCatalog.defaultAgent.${reason}`),
       "PAGE_DEFAULT_AGENT_UNAVAILABLE",
       { useId: use.id },
-      { params: { useId: use.id } },
+      { localized: true, params: { useId: use.id } },
     );
     const choice = resolveDefaultAgent(definitions, defaultAgent);
     if ("reason" in choice) throw unavailable(choice.reason);
@@ -535,7 +553,7 @@ async function validateApplicationReferences(client: PoolClient,
         tForLocale(locale, "panels.productCatalog.validation.deliveryPanelUnreachable", params),
         "INVALID_PANEL_DELIVERY",
         params,
-        { params },
+        { localized: true, params },
       );
     }
   }
@@ -547,7 +565,7 @@ async function validateApplicationReferences(client: PoolClient,
         tForLocale(locale, "panels.productCatalog.validation.deliveryProjectionUnreachable", params),
         "INVALID_PANEL_DELIVERY",
         params,
-        { params },
+        { localized: true, params },
       );
     }
   }
@@ -571,10 +589,9 @@ async function validateApplicationReferences(client: PoolClient,
     const manifest = domainId !== null && "applicationId" in request && request.applicationId
       ? await applicationAssetsStore.listManifest(domainId, request.applicationId, client)
       : {};
-    assertPanelAssetReferencesExist(assetTargets, new Set(Object.keys(manifest)));
+    assertPanelAssetReferencesExist(assetTargets, new Set(Object.keys(manifest)), locale);
   }
 
-  await compileRegisteredPanelRoots(client, domainId, pending);
 }
 
 function missingApplicationPanel(panelId: string, locale?: string) {
@@ -584,6 +601,6 @@ function missingApplicationPanel(panelId: string, locale?: string) {
     tForLocale(locale, "panels.productCatalog.validation.panelNotFound", params),
     "INVALID_PANEL_REFERENCE",
     params,
-    { params },
+    { localized: true, params },
   );
 }

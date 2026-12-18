@@ -16,7 +16,7 @@ import io.ontomato.dataengine.service.authorization.AuthorizationPolicies;
 import io.ontomato.dataengine.service.authorization.AuthorizationService;
 import io.ontomato.dataengine.service.authorization.AuthorizationService.*;
 import io.ontomato.dataengine.service.authorization.AuthorizationTypes;
-import java.time.Instant;
+import io.ontomato.dataengine.service.authorization.ObjectSave;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,16 +38,43 @@ class GovernedProductStorageServiceTest {
     private final AuthorizationPolicies policies = mock(AuthorizationPolicies.class);
     private final ApplicationCatalog apps = mock(ApplicationCatalog.class);
     private final AuditLogDao audit = mock(AuditLogDao.class);
-    private final BuiltinProductCatalog builtins = new BuiltinProductCatalog(new BuiltinProductCatalog.Catalog(1, List.of(
+    private final MarketInstallationStore marketInstallations = mock(MarketInstallationStore.class);
+    private final BuiltinProductCatalog builtins = new BuiltinProductCatalog(new BuiltinProductCatalog.Catalog(2, List.of(
             new BuiltinProductCatalog.Item(Kind.PANEL, "builtin-product-example", "Fixed", true,
-                    List.of(new Reference(TargetKind.OBJECT_TYPE, "Example", "panel.object-detail-class"))))));
+                    List.of(new Reference(TargetKind.OBJECT_TYPE, "Example", "panel.object-detail-class")), null),
+            new BuiltinProductCatalog.Item(Kind.COMPONENT, "@ontomato/sdk:AgentChat", "AgentChat", null,
+                    List.of(), null))));
+    private final PlatformComponentPackageStore platformPackages = mock(PlatformComponentPackageStore.class);
     private final GovernedProductStorageService storage = new GovernedProductStorageService(store,
-            new TransactionTemplate(manager), builtins, authorization, policies, apps, audit);
+            new TransactionTemplate(manager), builtins, platformPackages, authorization, policies, apps, audit, marketInstallations);
     private final SubjectContext subject = new SubjectContext(new VerifiedIdentity(DOMAIN, "editor",
             CredentialLimit.UNRESTRICTED), null, Map.of(), Set.of(), Set.of());
 
     GovernedProductStorageServiceTest() {
         when(manager.getTransaction(any())).thenReturn(tx);
+    }
+
+    @Test
+    void ordinaryProductWritesAndDeletesCannotBypassMarketAdmission() {
+        var key = key(Kind.PANEL, "panel");
+        var managed = new io.ontomato.dataengine.config.PlatformRefusalException(
+                org.springframework.http.HttpStatus.CONFLICT, "MARKET_INSTALLATION_MANAGED", "Managed");
+        doThrow(managed).when(marketInstallations).requireProductWrite(DOMAIN, "PANEL", "panel", null);
+        var input = write(Kind.PANEL, "panel", 7, null, false);
+
+        assertSame(managed, assertThrows(ResponseStatusException.class, () -> storage.upsert(input, null)));
+        assertSame(managed, assertThrows(ResponseStatusException.class,
+                () -> storage.batchUpsert(new BatchInput(DOMAIN, List.of(input), false), null)));
+        var deletion = new DeleteInput(DOMAIN, Kind.PANEL, "panel", 7, false, null, null, List.of(), false);
+        assertSame(managed, assertThrows(ResponseStatusException.class, () -> storage.delete(deletion, null)));
+        verify(store, never()).find(eq(key), anyBoolean(), anyBoolean());
+
+        var instanceId = java.util.UUID.randomUUID();
+        when(store.find(key, false, false)).thenReturn(row(Kind.PANEL, "panel", 7));
+        when(store.find(key, true, true)).thenReturn(row(Kind.PANEL, "panel", 8));
+        var updated = storage.batchUpsertForMarket(new BatchInput(DOMAIN, List.of(input), false), null, instanceId);
+        assertEquals(8, updated.records().getFirst().revision());
+        verify(marketInstallations).requireProductWrite(DOMAIN, "PANEL", "panel", instanceId);
     }
 
     @Test
@@ -83,7 +110,7 @@ class GovernedProductStorageServiceTest {
     @Test
     void batchUsesOneTransactionAndRollsBackTheEarlierPublicationAndAuditOnConflict() {
         var key = key(Kind.PANEL, "panel");
-        when(authorization.decide(eq(subject), any(Create.class))).thenReturn(new Decision(true, null, null));
+        when(authorization.decide(eq(subject), any(Management.class))).thenReturn(new Decision(true, null, null));
         when(store.find(key, true, true)).thenReturn(row(Kind.PANEL, "panel", 1));
         when(store.sharedIdTaken(key(Kind.PROJECTION, "conflict"))).thenReturn(true);
         var input = new BatchInput(DOMAIN, List.of(
@@ -183,24 +210,6 @@ class GovernedProductStorageServiceTest {
     }
 
     @Test
-    void migrateSkipsOrphanDomainsAndDoesNotRewriteEdgesForExistingRows() {
-        var instant = Instant.parse(TIME);
-        var item = new MigrationItem(DOMAIN, Kind.PANEL, "panel", "owner", "Panel", "ACTIVE", 4,
-                JSON.createObjectNode(), instant, instant, List.of(MEMBER));
-        var orphan = new MigrationItem("missing", Kind.PANEL, "orphan", "owner", "Missing", "ACTIVE", 1,
-                JSON.createObjectNode(), instant, instant, List.of());
-        when(store.existingDomains(List.of("missing", DOMAIN))).thenReturn(Set.of(DOMAIN));
-        var key = key(Kind.PANEL, "panel");
-        when(store.insert(key, "owner", "Panel", "ACTIVE", 4, "{}", instant, instant, true)).thenReturn(1, 0);
-        var input = new MigrationInput(List.of(item, orphan));
-
-        assertEquals(new MigrationResult(1, 0, List.of(new Key("missing", Kind.PANEL, "orphan"))), storage.migrate(input));
-        assertEquals(new MigrationResult(0, 1, List.of(new Key("missing", Kind.PANEL, "orphan"))), storage.migrate(input));
-        verify(store).insertReferences(key, List.of(MEMBER));
-        verify(store, never()).lockDomain("missing");
-    }
-
-    @Test
     void getUsesStorageVersionAndOnlyRequestsChangedBodies() {
         var one = row(Kind.PANEL, "one", 3);
         var two = row(Kind.PANEL, "two", 3);
@@ -217,6 +226,8 @@ class GovernedProductStorageServiceTest {
         when(store.exists(key(Kind.COMPONENT, "custom"))).thenReturn(true);
         assertTrue(storage.registered(DOMAIN, Kind.PANEL, "builtin-product-example"));
         assertFalse(storage.registered(DOMAIN, Kind.PROJECTION, "builtin-product-example"));
+        assertTrue(storage.registered(DOMAIN, Kind.COMPONENT, "@ontomato/sdk:AgentChat"));
+        assertFalse(storage.registered(DOMAIN, Kind.COMPONENT, "@ontomato/sdk:Unknown"));
         assertTrue(storage.registered(DOMAIN, Kind.COMPONENT, "custom"));
         assertFalse(storage.registered("another", Kind.COMPONENT, "custom"));
     }
@@ -234,6 +245,7 @@ class GovernedProductStorageServiceTest {
         verify(store).insert(key, null, "Preset", "ACTIVE", 1, "{}", null, null, false);
 
         when(store.find(key, false, false)).thenReturn(preset);
+        when(authorization.decide(subject, new Management(ObjectSave.AGENT))).thenReturn(new Decision(true, null, null));
         var access = new ObjectAccess(new AuthorizationTypes.ObjectTarget(DOMAIN, AuthorizationTypes.Kind.AGENT, key.id()),
                 AuthorizationTypes.Verb.EDIT, new AuthorizationTypes.OwnerFacts(null, AuthorizationTypes.DefinitionState.PUBLISHED));
         when(authorization.decide(subject, access)).thenReturn(new Decision(true, null, null));
@@ -243,7 +255,7 @@ class GovernedProductStorageServiceTest {
 
     @Test
     void userAuthorizedAgentCreationRequiresAnActingOwner() {
-        when(authorization.decide(eq(subject), any(Create.class))).thenReturn(new Decision(true, null, null));
+        when(authorization.decide(eq(subject), any(Management.class))).thenReturn(new Decision(true, null, null));
         var input = new UpsertInput(DOMAIN, Kind.AGENT, "agent", null, "Agent", "ACTIVE", 0, JSON.createObjectNode(),
                 List.of(), null, true);
         assertEquals(403, assertThrows(ResponseStatusException.class, () -> storage.upsert(input, subject))
@@ -285,7 +297,7 @@ class GovernedProductStorageServiceTest {
         when(store.referring(new UsedByInput(DOMAIN, TargetKind.AGENT, agent.id(), false))).thenReturn(List.of(visible, secret));
         when(authorization.decide(eq(subject), any(ObjectAccess.class))).thenReturn(new Decision(true, null, null));
         when(authorization.readObjectRanges(subject, AuthorizationTypes.Kind.PROJECTION, Set.of(AuthorizationTypes.Verb.USE)))
-                .thenReturn(Map.of(AuthorizationTypes.Verb.USE, new ObjectVisibilityRange(false, "editor", Set.of(), false)));
+                .thenReturn(Map.of(AuthorizationTypes.Verb.USE, new ObjectVisibilityRange("editor", Set.of(), false)));
 
         var conflict = assertThrows(GovernedProductStorageService.Conflict.class,
                 () -> storage.delete(new DeleteInput(DOMAIN, Kind.AGENT, agent.id(), 1, false, null, null, null, true), subject));
@@ -317,15 +329,157 @@ class GovernedProductStorageServiceTest {
                 .thenReturn(List.of());
         when(authorization.decide(eq(subject), any(ObjectAccess.class))).thenReturn(new Decision(true, null, null));
         when(authorization.readObjectRanges(subject, AuthorizationTypes.Kind.PROJECTION, Set.of(AuthorizationTypes.Verb.USE)))
-                .thenReturn(Map.of(AuthorizationTypes.Verb.USE, new ObjectVisibilityRange(false, "editor", Set.of(), false)));
+                .thenReturn(Map.of(AuthorizationTypes.Verb.USE, new ObjectVisibilityRange("editor", Set.of(), false)));
         when(authorization.readObjectRanges(subject, AuthorizationTypes.Kind.PANEL, Set.of(AuthorizationTypes.Verb.USE)))
-                .thenReturn(Map.of(AuthorizationTypes.Verb.USE, new ObjectVisibilityRange(false, "editor", Set.of(), false)));
+                .thenReturn(Map.of(AuthorizationTypes.Verb.USE, new ObjectVisibilityRange("editor", Set.of(), false)));
 
         var conflict = assertThrows(GovernedProductStorageService.Conflict.class,
                 () -> storage.delete(new DeleteInput(DOMAIN, Kind.COMPONENT, component.id(), 2, false, null, null, null, true), subject));
         assertEquals(List.of(new ProductUse(DOMAIN, "p-visible", "Visible Proj", false)), conflict.usedBy.projections());
         assertEquals(List.of(new ProductUse(DOMAIN, "panel-direct", "Direct Panel", false)), conflict.usedBy.panels());
         assertEquals(new HiddenCounts(1, 1, 0, 0), conflict.usedBy.hiddenCounts());
+    }
+
+    @Test
+    void genericWriteBatchAndDeleteBlockDomainPackageMembersByIdAndMembership() {
+        String pkgMember = "domain-package:charts:Pie";
+        var upsertConflict = assertThrows(GovernedProductStorageService.Conflict.class,
+                () -> storage.upsert(write(Kind.COMPONENT, pkgMember, 0, null, false), null));
+        assertEquals("COMPONENT_PACKAGE_MANAGED", upsertConflict.code);
+
+        var deleteConflict = assertThrows(GovernedProductStorageService.Conflict.class,
+                () -> storage.delete(new DeleteInput(DOMAIN, Kind.COMPONENT, pkgMember, 1, false, null, null, null, false), null));
+        assertEquals("COMPONENT_PACKAGE_MANAGED", deleteConflict.code);
+
+        // Even a non-standard component ID persisted as a package member is blocked on single write, batch write, and delete.
+        when(store.isDomainComponentPackageMember(DOMAIN, "domain-component:owned-by-pkg")).thenReturn(true);
+        var panelKey = key(Kind.PANEL, "standalone-panel");
+        when(store.find(panelKey, true, true)).thenReturn(row(Kind.PANEL, "standalone-panel", 1));
+        var batchConflict = assertThrows(GovernedProductStorageService.Conflict.class,
+                () -> storage.batchUpsert(new BatchInput(DOMAIN, List.of(
+                        write(Kind.PANEL, "standalone-panel", 0, null, false),
+                        write(Kind.COMPONENT, "domain-component:owned-by-pkg", 1, null, false)), false), null));
+        assertEquals("COMPONENT_PACKAGE_MANAGED", batchConflict.code);
+        verify(manager, times(3)).rollback(tx);
+        verify(manager, never()).commit(any());
+
+        var ownedDelete = assertThrows(GovernedProductStorageService.Conflict.class,
+                () -> storage.delete(new DeleteInput(DOMAIN, Kind.COMPONENT, "domain-component:owned-by-pkg", 1, false, null, null, null, false), null));
+        assertEquals("COMPONENT_PACKAGE_MANAGED", ownedDelete.code);
+
+        // Platform components cannot be written into domain storage.
+        for (String platformId : List.of("@ontomato/sdk:ObjectList", "charts:Pie", "domain-package:Pie")) {
+            var idConflict = assertThrows(GovernedProductStorageService.Conflict.class,
+                    () -> storage.upsert(write(Kind.COMPONENT, platformId, 0, null, false), null));
+            assertEquals("ID_CONFLICT", idConflict.code);
+        }
+    }
+
+    @Test
+    void registeredRecognizesInstalledPlatformComponentPackageMembers() {
+        when(platformPackages.existsComponent("chora:Card")).thenReturn(true);
+        when(platformPackages.existsComponent("chora:Removed")).thenReturn(false);
+
+        assertTrue(storage.registered(DOMAIN, Kind.COMPONENT, "@ontomato/sdk:AgentChat"));
+        assertTrue(storage.registered(DOMAIN, Kind.COMPONENT, "chora:Card"));
+        assertFalse(storage.registered(DOMAIN, Kind.COMPONENT, "chora:Removed"));
+        assertFalse(storage.registered(DOMAIN, Kind.PANEL, "chora:Card"));
+    }
+
+    @Test
+    void policyCatalogReadsAuthoritativeDomainBuiltinsAndPlatformPackagesWithLocalization() throws Exception {
+        when(store.list(new ListInput(DOMAIN, false, Kind.PANEL, null, null, null, true, false, null)))
+                .thenReturn(new ListResult(List.of(
+                        new StoredRecord(DOMAIN, Kind.PANEL, "panel-b", "", "Panel B", "ACTIVE", 1, "1", TIME, TIME,
+                                JSON.readTree("{\"content\":{\"messages\":{\"zh-CN\":{\"panel.name\":\"审批面板\"},\"en\":{\"panel.name\":\"Approval\"}}}}"),
+                                null),
+                        new StoredRecord(DOMAIN, Kind.PANEL, "panel-a", "owner-1", "Alpha Panel", "ACTIVE", 1, "1", TIME, TIME,
+                                JSON.readTree("{\"name\":\"Alpha Panel\",\"description\":\"First\"}"), null)), 2));
+        when(store.list(new ListInput(DOMAIN, false, Kind.PROJECTION, null, null, null, true, false, null)))
+                .thenReturn(new ListResult(List.of(
+                        new StoredRecord(DOMAIN, Kind.PROJECTION, "proj-1", "owner-2", "Orders", "ACTIVE", 1, "1", TIME, TIME,
+                                JSON.readTree("{\"names\":{\"zh-CN\":\"订单投影\",\"en\":\"Order Projection\"},\"description\":\"Orders\"}"),
+                                null)), 1));
+        when(store.list(new ListInput(DOMAIN, false, Kind.COMPONENT, null, null, null, true, false, null)))
+                .thenReturn(new ListResult(List.of(
+                        new StoredRecord(DOMAIN, Kind.COMPONENT, "domain-component:badge", "owner-3", "Status Badge", "ACTIVE", 1, "1", TIME, TIME,
+                                JSON.readTree("{\"name\":\"Status Badge\",\"description\":\"Custom badge\"}"), null),
+                        new StoredRecord(DOMAIN, Kind.COMPONENT, "domain-package:@acme/local:Card", "owner-4", "@acme/local:Card", "ACTIVE", 1, "1", TIME, TIME,
+                                JSON.readTree("{\"delivery\":\"domain-package\",\"packageName\":\"@acme/local\",\"declarationId\":\"@acme/local:Card\",\"digest\":\"abc\"}"),
+                                null)), 2));
+        when(platformPackages.listComponentIds()).thenReturn(List.of("chora:Card"));
+
+        var domainOnly = storage.policyCatalog(new PolicyCatalogInput(DOMAIN, "zh-CN", false));
+        assertEquals(List.of(
+                new PolicyCatalogItem("panel-a", "Alpha Panel", "First", "owner-1"),
+                new PolicyCatalogItem("panel-b", "审批面板", null, null)), domainOnly.panels());
+        assertEquals(List.of(
+                new PolicyCatalogItem("proj-1", "订单投影", "Orders", "owner-2")), domainOnly.projections());
+        assertEquals(List.of(
+                new PolicyCatalogItem("domain-package:@acme/local:Card", "domain-package:@acme/local:Card", null, "owner-4"),
+                new PolicyCatalogItem("domain-component:badge", "Status Badge", "Custom badge", "owner-3")), domainOnly.components());
+
+        var withDistribution = storage.policyCatalog(new PolicyCatalogInput(DOMAIN, "en", true));
+        assertEquals(List.of(
+                new PolicyCatalogItem("panel-a", "Alpha Panel", "First", "owner-1"),
+                new PolicyCatalogItem("panel-b", "Approval", null, null),
+                new PolicyCatalogItem("builtin-product-example", "Fixed", null, null)), withDistribution.panels());
+        assertEquals(List.of(
+                new PolicyCatalogItem("proj-1", "Order Projection", "Orders", "owner-2")), withDistribution.projections());
+        assertEquals(List.of(
+                new PolicyCatalogItem("@ontomato/sdk:AgentChat", "AgentChat", null, null),
+                new PolicyCatalogItem("chora:Card", "chora:Card", null, null),
+                new PolicyCatalogItem("domain-package:@acme/local:Card", "domain-package:@acme/local:Card", null, "owner-4"),
+                new PolicyCatalogItem("domain-component:badge", "Status Badge", "Custom badge", "owner-3")),
+                withDistribution.components());
+    }
+
+    @Test
+    void marketSkillSaveDeleteAndOrdinarySyncRunInTransactions() throws Exception {
+        String skillMd = java.util.Base64.getEncoder().encodeToString("---\nname: demo-skill\ndescription: Demo\n---\n# Demo\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var definition = JSON.readTree("{\"files\":[{\"path\":\"SKILL.md\",\"content\":\"" + skillMd + "\"}]}");
+        var key = key(Kind.SKILL, "demo-skill");
+        var storedV1 = new StoredRecord(DOMAIN, Kind.SKILL, "demo-skill", "editor", "Demo", "ACTIVE", 1,
+                "101", TIME, TIME, definition, List.of());
+        var instanceId = java.util.UUID.randomUUID();
+        var artifact = new MarketInstallationStore.PackageFacts(instanceId, "example:skill:demo", "Demo Skill",
+                "1.0.0", "^5.0.0", "sha256:" + "a".repeat(64), "public", "file", Map.of());
+
+        when(store.find(key, false, false)).thenReturn(null);
+        when(store.find(key, true, true)).thenReturn(storedV1);
+        when(marketInstallations.findByProduct(DOMAIN, "SKILL", "demo-skill")).thenReturn(List.of());
+        when(marketInstallations.findByMarketId(DOMAIN, artifact.id())).thenReturn(List.of());
+        when(marketInstallations.create(any())).thenAnswer(call -> call.getArgument(0));
+
+        var saved = storage.marketSaveSkill(new GovernedProductStorageService.MarketSkillSaveInput(
+                DOMAIN, "demo-skill", "editor", "Demo", 0, definition, artifact), subject);
+        assertEquals(instanceId, saved.installation().instanceId());
+        assertEquals("SKILL", saved.installation().facts().products().getFirst().kind());
+        assertEquals("demo-skill", saved.installation().facts().products().getFirst().id());
+
+        // Deleting a market skill referenced by an agent is blocked with 409 OBJECT_IN_USE
+        when(marketInstallations.get(DOMAIN, instanceId)).thenReturn(saved.installation());
+        when(store.find(key, false, false)).thenReturn(storedV1);
+        var agentRow = new StoredRecord(DOMAIN, Kind.AGENT, "agent-1", "owner", "Analyst", "ACTIVE", 1,
+                "102", TIME, TIME, null, List.of());
+        when(store.referring(new UsedByInput(DOMAIN, TargetKind.SKILL, "demo-skill", false))).thenReturn(List.of(agentRow));
+        var inUse = assertThrows(GovernedProductStorageService.Conflict.class, () -> storage.marketDeleteSkill(
+                new GovernedProductStorageService.MarketSkillDeleteInput(DOMAIN, instanceId, "demo-skill", 1), subject));
+        assertEquals("OBJECT_IN_USE", inUse.code);
+        assertEquals("agent-1", inUse.usedBy.agents().getFirst().id());
+        verify(marketInstallations, never()).delete(DOMAIN, instanceId);
+
+        // Once unreferenced, marketDeleteSkill removes skill and installation in the same transaction
+        when(store.referring(new UsedByInput(DOMAIN, TargetKind.SKILL, "demo-skill", false))).thenReturn(List.of());
+        storage.marketDeleteSkill(new GovernedProductStorageService.MarketSkillDeleteInput(DOMAIN, instanceId, "demo-skill", 1), subject);
+        verify(marketInstallations).delete(DOMAIN, instanceId);
+
+        // Ordinary management-page upsert and delete of a SKILL synchronize by clearing any stale market installation
+        storage.upsert(new UpsertInput(DOMAIN, Kind.SKILL, "demo-skill", "editor", "Demo", "ACTIVE", 1,
+                definition, List.of(), null, false), null);
+        storage.delete(new DeleteInput(DOMAIN, Kind.SKILL, "demo-skill", 1, false, null, null, List.of(), false), null);
+        verify(marketInstallations, times(2)).deleteByProduct(DOMAIN, "SKILL", "demo-skill");
+        verify(marketInstallations, never()).requireProductWrite(eq(DOMAIN), eq("SKILL"), eq("demo-skill"), any());
     }
 
     private static Key key(Kind kind, String id) {
