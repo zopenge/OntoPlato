@@ -370,8 +370,9 @@ describe("Execution engine adapter static validation, staging, disk-truth owner,
     expect(staged.hasChanges).toBe(true);
     expect(staged.artifacts).toHaveLength(1);
     const artifact = staged.artifacts[0]!;
-    const { executablePaths } = readMarketArchiveWithModes(artifact.bytes);
-    expect(executablePaths.has("payload/bin/spark-cli")).toBe(true);
+    const { files, executablePaths } = readMarketArchiveWithModes(artifact.bytes);
+    expect(files.get("payload/bin/spark-cli")).toEqual(Buffer.from("#!/bin/sh\necho ok\n"));
+    if (process.platform !== "win32") expect(executablePaths.has("payload/bin/spark-cli")).toBe(true);
     expect(executablePaths.has("payload/adapter.json")).toBe(false);
     const reparsed = readMarketPackage(artifact.bytes);
     expect(reparsed.archiveBytes).toBeInstanceOf(Buffer);

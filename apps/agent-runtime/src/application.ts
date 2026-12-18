@@ -78,6 +78,7 @@ export async function startAgentRuntime(
       openEngineSandbox: sandboxFactory(store, root),
       egressPolicy,
       modelRuntimeToken: process.env.ONTOMATO_MODEL_RUNTIME_TOKEN,
+      modelInferenceToken: process.env.AGENT_RUNTIME_MODEL_INFERENCE_TOKEN,
       modelSeed: {
         baseUrl: process.env.LLM_BASE_URL, apiKey: process.env.LLM_API_KEY, modelName: process.env.LLM_MODEL,
         seedEmptyOnStartup: process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1",

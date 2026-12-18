@@ -1,4 +1,6 @@
 import { access } from "node:fs/promises";
+import { findPackageJSON } from "node:module";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type {
   RuntimeImage, RuntimeMessage, RuntimeText, RuntimeToolDisplay,
@@ -266,13 +268,22 @@ async function open(request: HarnessOpenRequest): Promise<HarnessSession> {
 export const piPlugin: HarnessPlugin = {
   id: "pi",
   displayName: "PI",
-  installed: () => access(program).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return false;
+  installed: async () => {
+    try {
+      let target = program;
+      if (process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1") {
+        const manifest = findPackageJSON("@earendil-works/pi-coding-agent", import.meta.url);
+        if (!manifest) return false;
+        target = join(dirname(manifest), "dist", "bundle", "index.js");
+      }
+      await access(target);
+      return true;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ERR_MODULE_NOT_FOUND") return false;
       throw error;
-    },
-  ),
+    }
+  },
   importsHistory: true,
   nativeTools: ["read", "write", "edit", "bash"],
   describeTool: describePiTool,

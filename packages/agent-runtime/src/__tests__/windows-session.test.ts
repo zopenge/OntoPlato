@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { codeLimitsSchema } from "@ontomato/contracts/agent-runtime-code";
+import { ENGINE_PLUGIN_SANDBOX_DIR } from "@ontomato/contracts/execution-engine-plugins";
 import { createWindowsSessionFactory } from "../windows-session";
 import { workspaceDirectory } from "../workspaces";
 
@@ -18,6 +20,51 @@ function sessionRequest(root: string) {
 }
 
 const windows = it.skipIf(process.platform !== "win32");
+
+windows("exposes the session egress endpoint and CA and closes the listener on stop", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "native-egress-"));
+  const server = createServer((_req, res) => res.end("session proxy"));
+  const caBundlePath = path.join(root, "ca.pem");
+  const sandbox = await createWindowsSessionFactory()({
+    ...sessionRequest(root),
+    egress: {
+      caBundlePath,
+      async bindUnixSocket() { throw new Error("Expected a loopback listener"); },
+      async bindLoopback() {
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Missing TCP address");
+        return {
+          url: `http://127.0.0.1:${address.port}`,
+          close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
+        };
+      },
+    },
+  });
+  try {
+    expect(sandbox.caBundlePath).toBe(caBundlePath);
+    expect(await (await fetch(sandbox.egressProxyUrl!)).text()).toBe("session proxy");
+    await Promise.all([sandbox.stop(), sandbox.stop()]);
+    expect(server.listening).toBe(false);
+  } finally {
+    if (server.listening) server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+windows("rejects engine paths outside the selected payload before launching", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "native-payload-"));
+  const hostDir = path.join(root, "payload");
+  await mkdir(hostDir);
+  const sandbox = await createWindowsSessionFactory()({
+    ...sessionRequest(root), engineMount: { hostDir, sandboxDir: ENGINE_PLUGIN_SANDBOX_DIR },
+  });
+  try {
+    expect(() => sandbox.spawn(`${ENGINE_PLUGIN_SANDBOX_DIR}/../other.exe`, [], {})).toThrow(/outside the engine payload/);
+    expect(() => sandbox.spawn("/usr/local/bin/node", [`${ENGINE_PLUGIN_SANDBOX_DIR}/..\\other.js`], {})).toThrow(/outside the engine payload/);
+  } finally { await sandbox.stop(); await rm(root, { recursive: true, force: true }); }
+});
 
 windows("runs native scripts in a Unicode workspace and preserves state across reopen", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "native 空格-"));

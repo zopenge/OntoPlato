@@ -35,6 +35,118 @@ The agent runtime runs in a Docker container with a Linux session sandbox. Set `
 
 The Node service reads `.env` at the repository root (process environment variables take precedence) and writes runtime data to `data/`. Ontology Manager requests are proxied through the gateway to the data engine. When running `pnpm dev` alone, the Java data engine and PostgreSQL must be started separately.
 
+## Windows 10 native development preflight
+
+Run `pnpm dev:win10 check` from the repository root on Windows 10 x64 to check tools and local ports. The check reads installation information and briefly binds loopback ports. It does not start services or initialize a database.
+
+1. Prepare Node.js 24+, pnpm 9+, Git for Windows (including Git Bash), JDK 21, PostgreSQL 17 with pgvector, Python 3.10 with `litellm`, `uvicorn`, `starlette`, and `httpx`, and the Codex CLI. Run `pnpm install --frozen-lockfile` to install workspace dependencies including PI. The check also verifies the repository's Maven Wrapper files.
+2. To specify tool locations or ports, copy `.env.win10.example` to `.env.win10` and edit the settings in the template. Relative paths resolve from the repository root. Process variables take precedence over `.env.win10`; the check ignores `.env`. Use `WIN10_JAVA_HOME` to override `JAVA_HOME` and `PG_BIN` for the PostgreSQL `bin` directory. Python lookup tries `AGENT_RUNTIME_PYTHON`, then `data/gateway-venv/Scripts/python.exe`, then `PATH`. The check searches `PATH` for `codex.exe`, `codex.cmd`, or `codex.bat`. To select an npm installation explicitly, set `CODEX_EXE` to the path of `codex.cmd`.
+3. Run `pnpm dev:win10 check --debug` to include the three debug ports. Success returns exit code `0`. For each `[error]`, install the missing dependency, correct the path, or change the busy port as indicated and retry. Delete `.env.win10` to remove file overrides.
+
+## Native startup and backend debugging on Windows 10
+
+Run `pnpm dev:win10` from the repository root on Windows 10 x64 to start PostgreSQL, the Java data engine, Agent Runtime (including the Python model gateway), Workbench, and Vite in the foreground. This entry point is for local development. Agent scripts run with the permissions of the current Windows user.
+
+1. Prepare the dependencies in PowerShell. The commands below assume a checkout without a virtual environment or `.env.win10`. For existing installations, set the tool paths in `.env.win10`. Node.js `24.24.0` and Codex `0.171.0` are recommended. If an older Codex lacks `app-server --stdio --strict-config`, point `CODEX_EXE` to a compatible version.
+
+   ```powershell
+   pnpm install --frozen-lockfile
+   py -3.10 -m venv data/gateway-venv
+   .\data\gateway-venv\Scripts\python.exe -m pip install litellm==1.110.2 uvicorn==0.53.0 starlette==1.7.0 httpx==0.29.0
+   Copy-Item .env.win10.example .env.win10
+   pnpm dev:win10 check --debug
+   ```
+
+2. For breakpoints, start with `pnpm dev:win10 --debug`. The script builds skills, the SDK, and panels, then waits for each service to become ready. Each start rebuilds `data/win10/built-skills/` from `skills/`. Edit skills in the source directory and restart the development stack to apply changes. The first run also downloads Maven dependencies. After `[win10] ready`, open the URL printed in the terminal (default `http://127.0.0.1:25173`). Authentication, queries, Workbench APIs, MCP, the SDK, and event streams use the same browser entry point. Edit a frontend style to verify Vite hot updates.
+3. After the first startup with an empty database, read `ONTOMATO_INITIAL_SUPER_ADMIN_PASSWORD` from `data/win10/.secrets/auth.env` and sign in as `superAdmin`. Set the Domain Admin Account and Domain Admin Password in **Super Admin Console → Create Domain**. Sign in as the domain administrator, select an object type in **Object browser**, and query the data. Use the existing credentials on subsequent starts.
+4. Attach your IDE's remote JVM debugger to `127.0.0.1:25005` (`JAVA_DEBUG_PORT`), set a breakpoint in `HealthController`, and request `http://127.0.0.1:28087/health`. Recompile and use HotSwap for method body edits. Restart the development process for structural changes. Attach Node Inspector to `WORKBENCH_DEBUG_PORT` (`29229`) and `AGENT_DEBUG_PORT` (`29230`), then visit `http://127.0.0.1:23000/api/health` and `http://127.0.0.1:23001/health`, respectively. Saving Node sources reloads the processes; you may need to reattach the debugger. All ports here are template defaults.
+5. Run `pnpm dev:win10 status` in a second terminal. Expect PostgreSQL to be `running` and all four services to be `ready`. `pnpm dev:win10 logs` shows the latest service logs from `data/win10/logs/`. On a port conflict, change the reported setting in `.env.win10` to avoid stopping other instances. If startup fails, check the corresponding log and `pnpm dev:win10 status` first.
+6. Press `Ctrl+C` in the original terminal or run `pnpm dev:win10 down`, then check `status`. The database, credentials, and sessions persist under `data/win10/`. A database started separately with `db up` stays running. Stop services before changing settings, then use the original startup command again.
+
+## Connected applications in native Windows 10 development
+
+Native Windows Workbench serves local connected applications through the same-origin `/apps/` path. This example requires a data domain, application registration permission, and the TwinCore **service edition**. If building from the Twin repository, extract `dist/service/ontoplato-twin-release.zip` to a separate directory. The static archive of the same name directly under `dist/` lacks the service entry point.
+
+### Configure the local upstream and domain allowlist
+
+The upstream service listens only on `127.0.0.1`. The Windows Workbench Vite proxy reads `ONTOMATO_APP_UPSTREAMS` from `.env.win10` as a per-domain allowlist. Each JSON key is the target data domain ID, and each value is an array of complete loopback URLs allowed for that domain. The URL must exactly match the `upstream` used when the connected application is registered. Every proxy request rechecks the URL against the authenticated user's domain; identical URLs configured in separate domains do not share permission.
+
+1. Stop the current development stack and edit `.env.win10` at the Workbench repository root. Replace `domain-id` with the actual data domain ID. If other domains already exist, add this domain to the same JSON object.
+
+   ```dotenv
+   ONTOMATO_APP_UPSTREAMS='{"domain-id":["http://127.0.0.1:38089"]}'
+   ```
+
+2. Run `pnpm dev:win10` and note the Workbench URL printed after `[win10] ready`. The Windows stack passes the allowlist to the local Vite proxy; the data engine remains responsible for entry authorization and the authenticated user identity. Never commit `.env.win10`.
+3. Open a second PowerShell terminal at the Workbench repository root. Enter the extracted service directory containing `deploy` and `dist`. These commands create the scene directory and start TwinCore Editor in the foreground.
+
+```powershell
+$twinRelease = Resolve-Path -LiteralPath (Read-Host 'Enter the extracted TwinCore service directory')
+$env:PORT = '38089'
+$env:EDITOR_HOST = '127.0.0.1'
+$env:TWIN_WORKBENCH_ORIGIN = (Read-Host 'Enter the Workbench URL printed by pnpm dev:win10').TrimEnd('/')
+$env:TWIN_SCENE_STORE = (New-Item -ItemType Directory -Force -Path .\data\win10\twin-scenes).FullName
+node (Join-Path $twinRelease 'deploy\editor.mjs')
+```
+
+TwinCore defaults to port `8080`. This example sets `PORT=38089` to match the allowlist. Set `TWIN_WORKBENCH_ORIGIN` to the actual Workbench URL, which defaults to `http://127.0.0.1:25173`. `pnpm dev:win10 status` checks only PostgreSQL, Java, Agent Runtime, Workbench, and Vite. In another terminal, run `(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:38089/).StatusCode` and expect `200`. Verify the scene catalog after signing in to Workbench.
+
+### Register the connected application and establish the entry cookie
+
+Using a domain administrator with application registration permission, call `POST /api/data-query/platform/applications/connected` through the Workbench gateway. The request must carry the domain administrator's current `tk` or `X-API-Key` credential. The example reads a temporary credential from an environment variable. Never write a real credential into a script. Use the connected application declaration supplied by the upstream release package, changing `upstream` to an allowed loopback URL. Before registering an existing ID again, check its owner and current upstream.
+
+Set `upstreamPrefix` to `/` or the path required by the upstream service. A non-root path must start and end with `/`, as in `/editor/`. Each path segment may contain only ASCII letters, digits, underscores, and hyphens. Registration rejects `/editor` because it lacks the trailing slash.
+
+```powershell
+$twinRelease = Resolve-Path -LiteralPath (Read-Host 'Enter the extracted TwinCore service directory')
+$body = Get-Content (Join-Path $twinRelease 'deploy\connected.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$body.upstream = 'http://127.0.0.1:38089'
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$json = $body | ConvertTo-Json -Depth 8 -Compress
+$payload = $utf8.GetBytes($json)
+$headers = @{ tk = $env:ONTOMATO_TK }
+$workbenchUrl = (Read-Host 'Enter the Workbench URL printed by pnpm dev:win10').TrimEnd('/')
+Invoke-RestMethod -Method Post -Uri "$workbenchUrl/api/data-query/platform/applications/connected" `
+  -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $payload
+```
+
+Run this example in a separate PowerShell terminal after setting the temporary `ONTOMATO_TK` environment variable there. For an API key, use `$headers = @{ 'X-API-Key' = $env:ONTOMATO_API_KEY }` instead. A successful response contains `applicationId` and `entryPath`. A connected application must have an empty `panelUses`. Register a separate panel application for panel dependencies.
+
+After sign-in, Workbench sets the same-origin, HttpOnly `ontomato_app_entry` cookie through `PUT /api/data-query/platform/applications/entry-cookie`. Vite checks each entry request at `/internal/app-entry`. For connected applications, Vite calls `/sso/verify` and tries `/sso/verifyByApiKey` only on `401`. The proxy returns `403` if an authenticated user lacks `data.domainId` or the domain does not allow the target URL. The proxy forwards cookies to the trusted loopback upstream. TwinCore verifies the user with Workbench and separates personal scenes by domain and user. Register only trusted services and never log cookies or credentials.
+
+### Authorize, verify, and recover
+
+1. After registration, grant the target role access to the application entry under **Permissions → Permission policies**. If you also installed the scene panel application, grant access to its panel entry separately.
+2. Sign in to Workbench again as the target user. Check the application catalog and the `entryPath` returned at registration. Verify that the editor home page and static resources return `200`, then open the personal scene catalog through Workbench.
+
+3. If loading fails, check the TwinCore root path `/` first, then `ONTOMATO_APP_UPSTREAMS` in `.env.win10`, the registered URL, the entry cookie, and the role permissions. Inspect the `/__twin/scenes.json` request through the same-origin Workbench entry. To roll back, run `pnpm dev:win10 down`, restore the original allowlist and upstream settings, restart the affected services, check the registered URL, and sign in again.
+
+## PI, Codex, and scripts on Windows 10
+
+PI and Codex share the domain model settings and run commands in Git Bash in native Windows development. You can leave the model settings empty for sign-in and data queries.
+
+1. Set `LLM_BASE_URL` (including `/v1`), `LLM_API_KEY`, and `LLM_MODEL` for an OpenAI-compatible service in `.env.win10`, then start `pnpm dev:win10`. Choose a model that supports streaming and tool calls. With all three values set, the runtime initializes a default model for domains with no connections or models. Edit existing settings in **System settings → Models → Providers & models**. Removing environment variables does not delete saved connections.
+2. Start separate sessions with PI and Codex agents. Upload `sample.txt`, ask the agent to run `cat inputs/sample.txt | tr a-z A-Z > outputs/result.txt` in Git Bash and return the file. Download and check the result, reopen the session for a follow-up, then start a long task and cancel it. If a run fails, check `agent-runtime.log` and the domain model connection.
+3. Run `bash script.sh`, `node script.mjs`, or `python3 script.py` from the session workspace. Use forward slashes and quoted paths in Bash, for example `"$ONTOMATO_OUTPUT_DIR/result.txt"`. `ONTOMATO_WORKSPACE` names the workspace and `ONTOMATO_RUN_ID` identifies the current turn. `python3` uses the configured interpreter. Scripts requiring a Linux kernel or containers are outside the scope of native development.
+
+## Local PostgreSQL on Windows 10
+
+Run `pnpm dev:win10 db` commands from the repository root on Windows 10 x64 to manage PostgreSQL 17 for this checkout. Install pgvector first and set `PG_BIN` and `POSTGRES_PORT` (default `25432`) in `.env.win10` as needed. The server listens only on `127.0.0.1`.
+
+1. The first `pnpm dev:win10 db up` initializes `data/win10/postgres`, saves a random password locally in `data/win10/postgres.password`, and enables and verifies `vector` in the workbench database `POSTGRES_DB` (default `ontoplato`) and data engine database `DATA_ENGINE_DB` (default `ontoplato_engine`). The names must differ. Choose `POSTGRES_USER` (default `ontoplato`) before initialization and keep the password file.
+2. Run `pnpm dev:win10 db status` to confirm the state is `running`. Repeating `db up` reuses the running instance. If startup fails, check `data/win10/postgres.log`. While the server is running, `pnpm dev:win10 check` reports the database port as occupied.
+3. Run `pnpm dev:win10 db down` to stop the server and keep its data. Stop it with the original settings before changing ports. The script refuses to take over another checkout's instance, an unmarked data directory, or a directory junction.
+
+## Full platform tests on Windows
+
+Run `pnpm test` from the repository root with the installed workspace dependencies. On Windows, the default entry builds skill scripts once, runs contracts and the panel-authoring reference check, and then schedules every workspace test target with a shared worker budget. This includes both Workbench test scripts. Each target keeps its package working directory and writes a separate log under the printed `.build/windows-tests-*` directory. A failed build or contracts check prevents later tests from starting. Any failed test makes the command fail.
+
+The Windows scheduler retains file isolation and the existing timezone forks. Route tests wait for dynamic imports, Vue DOM updates, and message removal during cleanup. Every test runs on each invocation.
+
+The default Windows entry point requires the built-in Windows PowerShell with `Add-Type` enabled. Before tests start, PowerShell assigns the scheduler to a Windows Job Object dedicated to this run. Pressing `Ctrl-C` or an unexpected exit of the test CLI triggers cleanup of the scheduler and its descendants in that job. If the job cannot be set up, the command reports an error and exits before running tests.
+
+For a fixed worker count per package, run `node scripts/ci-node-tests.mjs all --workers=2`. Individual package commands and CI phase and shard arguments remain available. Non-Windows root runs use the existing sequential package schedule. These platform tests are separate from `pnpm test:scripts`, Java tests, and model or browser acceptance checks. Leave database test URLs unset for the default local suite. Its existing database-dependent skips remain conditional.
+
 ## Local development (Java data engine)
 
 Instance graph browsing queries the data source on demand; startup neither scans business tables nor builds an in-memory instance graph. Overview counts instances per authorized object type and then proportionally reads at most 1,000 records using the largest-remainder method (ties broken by class name), reserving at least one node for each non-empty class when the budget allows; if the total is 1,000 or less all records are returned. Overview reads at most 2,000 relationships between sampled records; search returns up to 50 matches, and neighborhood expansion returns 100 relationships per page. Queries are read-only with a 10-second per-statement timeout and a shared concurrency limit of 4. Refreshing the overview recounts instances and caches the statistics for 60 seconds; full connection counts and connectivity statistics are not computed during browsing.

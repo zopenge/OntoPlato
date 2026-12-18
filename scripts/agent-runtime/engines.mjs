@@ -13,6 +13,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// The Linux installer stage copies this module on its own.
+const windowsBatch = process.platform === "win32" ? (await import("../batch-invocation.mjs")).batchInvocation : undefined;
+
 export const ADAPTERS_RELATIVE_DIR = "packages/agent-runtime/src/adapters";
 
 export function discoverEngineAssemblies(repoRoot) {
@@ -137,11 +140,13 @@ export function prepareEngineIntegrationTests(repoRoot, options = {}) {
       if (test.npmInstall) {
         const cache = join(target, ".npm-cache");
         try {
-          execFileSync("npm", [
+          const args = [
             "install", "--prefix", target, "--cache", cache, "--no-audit", "--no-fund",
             "--registry", "https://registry.npmjs.org",
             ...Object.entries(test.npmInstall).map(([name, version]) => `${name}@${version}`),
-          ], { stdio: "inherit", env });
+          ];
+          const npm = windowsBatch?.("npm", args);
+          execFileSync(npm?.command ?? "npm", npm?.args ?? args, { stdio: "inherit", env, windowsVerbatimArguments: npm?.verbatim });
         } finally {
           rmSync(cache, { recursive: true, force: true });
         }

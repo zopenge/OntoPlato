@@ -178,17 +178,24 @@ class CodexSession implements HarnessSession {
   }
 }
 
-export function createCodexPlugin(program = binary, entrypoint = launcher): HarnessPlugin {
+export function createCodexPlugin(program?: string, entrypoint = launcher): HarnessPlugin {
+  const executable = program ?? binary;
   return {
     id: "codex",
     displayName: "Codex",
-    installed: () => access(program).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      },
-    ),
+    installed: () => {
+      const target = program === undefined && entrypoint === launcher &&
+        process.platform === "win32" && nativeEnvironment.ONTOPLATO_WIN10_DEV === "1"
+        ? nativeEnvironment.CODEX_EXE : executable;
+      if (!target) return Promise.resolve(false);
+      return access(target).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        },
+      );
+    },
     importsHistory: true,
     // The tools Codex 0.171.0 declares to the model when engine tools are on, as the gateway receives them.
     nativeTools: ["exec_command", "write_stdin", "apply_patch"],
@@ -205,7 +212,7 @@ export function createCodexPlugin(program = binary, entrypoint = launcher): Harn
       const process = request.sandbox.spawn("/usr/local/bin/node", [entrypoint], {
         CODEX_GATEWAY_TOKEN: token,
         ONTOMATO_CODEX_BOOT: JSON.stringify({
-          binary: program, directories, model: access, engineTools, toolSurface, resume: engineRef !== null,
+          binary: executable, directories, model: access, engineTools, toolSurface, resume: engineRef !== null,
         }),
       });
       const abort = () => process.kill();

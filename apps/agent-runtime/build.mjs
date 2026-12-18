@@ -56,6 +56,7 @@ export function prepareContext(destination) {
   for (const file of [
     "apt-install.sh",
     "github-download.sh",
+    "batch-invocation.mjs",
     "build-support.mjs",
     "third_party_notices.py",
     "agent-runtime/engines.mjs",

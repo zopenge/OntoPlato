@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { listBuiltinPanels } from "../../packages/builtin-panels/index.mjs";
 import { describe as describeDataEngineBuild } from "../../apps/data-engine/build.mjs";
 import { javaBuiltinApplications } from "./builtin-panels.mjs";

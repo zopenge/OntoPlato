@@ -8,7 +8,8 @@ import path from "node:path";
 import pg from "pg";
 import { expect, it, vi } from "vitest";
 import { codeLimitsSchema } from "@ontomato/contracts/agent-runtime-code";
-import { installedHarnesses } from "../adapters/installed";
+import { encodeSkillFileUtf8 } from "@ontomato/contracts/agent-runtime-skills";
+import { discoverInstalledHarnesses } from "../adapters/installed";
 import { ModelGatewayClient } from "../gateway-client";
 import { ModelGatewayProcess } from "../gateway-process";
 import { RuntimeModelSettings } from "../model-settings";
@@ -32,6 +33,10 @@ function responses(res: ServerResponse, call: boolean, id: number, command: stri
   event("response.completed", { response: { ...response, status: "completed", output: [item],
     usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } });
   res.end();
+}
+
+function skillFile(path: string, text: string) {
+  return { path, content: encodeSkillFileUtf8(text) };
 }
 
 const script = [
@@ -74,9 +79,9 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
   const host = { id: "fixture", token: "fixture", providers: ["fixture"], publishProviders: ["fixture"] };
   const scope = { hostId: host.id, domainId: "fixture" }, sessionId = randomUUID();
   const runtime = new AgentRuntime({
-    store: new RuntimeStore(database, schema), root, hosts: [host], engineRegistry: installedHarnesses,
+    store: new RuntimeStore(database, schema), root, hosts: [host], engineRegistry: await discoverInstalledHarnesses(),
     modelRuntimeToken: "fixture", gateway: new ModelGatewayClient(gateway.addresses.controlUrl, gateway.addresses.dataUrl),
-    worker: { development: true, python: "python3" }, openEngineSandbox: createWindowsSessionFactory(root),
+    worker: { development: true, python: process.env.AGENT_RUNTIME_PYTHON! }, openEngineSandbox: createWindowsSessionFactory(root),
   });
   try {
     await runtime.initialize();
@@ -89,15 +94,17 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
     const input = await runtime.writeInput(scope, sessionId, "输入 数据.txt", Buffer.from("hello 你好\n"));
     const skill = { namespace: { kind: "provider", provider: "fixture" }, name: "portable" } as const;
     const { digest } = await runtime.registry.register(host, undefined, { skill, files: [
-      { path: "SKILL.md", content: '---\nname: portable\ndescription: Run fixture\n---\nRun bash "<this-skill>/fixture.sh".\n' },
-      { path: "fixture.sh", content: script },
-      { path: "node.mjs", content: 'import fs from "node:fs"; fs.writeFileSync("outputs/node.txt",process.env.ONTOMATO_RUN_ID);' },
-      { path: "check.py", content: 'import sys, os\nfrom fixture_lib import value\nfrom pathlib import Path\nPath("outputs/python.txt").write_text("|".join([value, sys.executable, os.environ["ONTOMATO_RUN_ID"]]),encoding="utf-8")' },
+      skillFile("SKILL.md", '---\nname: portable\ndescription: Run fixture\n---\nRun bash "<this-skill>/fixture.sh".\n'),
+      skillFile("fixture.sh", script),
+      skillFile("node.mjs", `import fs from "node:fs";
+        fs.writeFileSync("outputs/node.txt",process.env.ONTOMATO_RUN_ID);
+        fs.writeFileSync("outputs/egress.json",JSON.stringify([process.env.HTTPS_PROXY,process.env.NODE_EXTRA_CA_CERTS]));`),
+      skillFile("check.py", 'import sys, os\nfrom fixture_lib import value\nfrom pathlib import Path\nPath("outputs/python.txt").write_text("|".join([value, sys.executable, os.environ["ONTOMATO_RUN_ID"]]),encoding="utf-8")'),
     ] });
     const library = { ...skill, name: "portable-library" };
     const { digest: libraryDigest } = await runtime.registry.register(host, undefined, { skill: library, files: [
-      { path: "SKILL.md", content: "---\nname: portable-library\ndescription: Python helper\n---\nImport fixture_lib.\n" },
-      { path: "python/fixture_lib.py", content: 'value = "你好"' },
+      skillFile("SKILL.md", "---\nname: portable-library\ndescription: Python helper\n---\nImport fixture_lib.\n"),
+      skillFile("python/fixture_lib.py", 'value = "你好"'),
     ] });
     const { directory } = await runtime.registry.resolve(host, scope.domainId, { skill, digest });
     const mounted = kind === "pi" ? directory : path.join(sessionSandboxDirectory(root, scope, sessionId), "native/home/.agents/skills/portable");
@@ -123,7 +130,17 @@ for (const kind of ["pi", "codex"]) it.skipIf(process.platform !== "win32")(`exe
       expect(path.normalize(interpreter).toLowerCase()).toBe(path.normalize(process.env.AGENT_RUNTIME_PYTHON!).toLowerCase());
       if (id === runs[0]) {
         expect(files["outputs/bash.txt"]).toBe("HELLO 你好\n");
+        const [proxy, ca] = JSON.parse(files["outputs/egress.json"]);
+        expect(proxy).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect(path.normalize(ca)).toBe(path.join(root, "egress-ca-bundle.pem"));
         expect(prompt.includes(scriptPath), "The model needs a Bash-compatible path to the mounted script").toBe(true);
+        if (kind === "codex") {
+          const config = await readFile(path.join(sessionSandboxDirectory(root, scope, sessionId), "native/config.toml"), "utf8");
+          const allowed = JSON.parse(config.match(/^include_only\s*=\s*(\[.*\])/m)![1]);
+          expect(allowed).toEqual(expect.arrayContaining([
+            "BASH_ENV", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "PYTHONUTF8",
+          ]));
+        }
       }
     }
     expect(await readFile(path.join(directory, "fixture.sh"), "utf8")).toBe(script);

@@ -52,6 +52,7 @@ test("build prepares an empty context before adding Python requirements and invo
     "packages/contracts/package.json",
     "scripts/apt-install.sh",
     "scripts/github-download.sh",
+    "scripts/batch-invocation.mjs",
     "scripts/build-support.mjs",
     "scripts/pnpm-workspace-context.mjs",
     "scripts/third_party_notices.py",

@@ -52,11 +52,10 @@ describe("loadPolicyWorkbenchCatalog", () => {
       locale: "zh-CN",
       includeDistribution: false,
     });
-    // The relative order of Latin and Chinese labels depends on the host locale.
     expect(catalog.panels).toEqual([
       { id: "panel-a", label: "Alpha Panel", description: "First", ownerId: "owner-1" },
       { id: "panel-b", label: "审批面板" },
-    ].sort((a, b) => a.label.localeCompare(b.label)));
+    ]);
     expect(catalog.projections).toEqual([
       { id: "proj-1", label: "订单投影", description: "Orders" },
     ]);

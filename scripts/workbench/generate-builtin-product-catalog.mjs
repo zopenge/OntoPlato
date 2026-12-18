@@ -94,7 +94,7 @@ export async function generateBuiltinProductCatalog(repoRoot = REPO_ROOT) {
 }
 
 export function serializeBuiltinProductCatalog(catalog) {
-  return `${JSON.stringify(catalog, null, 2)}\n`;
+  return `${JSON.stringify(catalog, (_key, value) => typeof value === "string" ? value.replaceAll("\r\n", "\n") : value, 2)}\n`;
 }
 
 async function main(args) {

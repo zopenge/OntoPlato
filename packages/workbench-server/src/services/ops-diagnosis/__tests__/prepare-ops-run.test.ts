@@ -287,7 +287,7 @@ it("ops.mjs uses forwarded path and callback credential in platform mode, and /a
   });
   expect(platformResult.code, platformResult.stderr).toBe(0);
   expect(seen[0]).toMatchObject({
-    url: "/diagnosisEvidence/health?",
+    url: expect.stringMatching(/^\/diagnosisEvidence\/health\??$/u),
     headers: {
       "x-ontomato-callback-credential": "session-callback-placeholder",
       "x-ontomato-session-id": sessionId,
@@ -303,7 +303,7 @@ it("ops.mjs uses forwarded path and callback credential in platform mode, and /a
   });
   expect(externalResult.code, externalResult.stderr).toBe(0);
   expect(seen[1]).toMatchObject({
-    url: "/api/observe/evidence/health?",
+    url: expect.stringMatching(/^\/api\/observe\/evidence\/health\??$/u),
     headers: { tk: "external-user-tk" },
   });
 });

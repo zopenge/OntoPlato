@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   MARKET_KIND_SCOPES, marketKindSchema, marketKindSupportsScope, type MarketKind, type MarketScopeKind,
@@ -261,7 +261,7 @@ describe("market catalog dependency plan", () => {
     const testDir = dirname(fileURLToPath(import.meta.url));
     const repoRoot = resolve(testDir, "../../../../../..");
     const cliPath = resolve(testDir, "../market-cli.ts");
-    const tsxLoader = resolve(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+    const tsxLoader = pathToFileURL(resolve(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
     const tempDir = mkdtempSync(join(tmpdir(), "market-cli-plan-scope-"));
     try {
       const pluginId = "example:identity-plugin:sso";

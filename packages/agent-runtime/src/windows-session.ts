@@ -36,6 +36,21 @@ export function createWindowsSessionFactory(root?: string): SessionEngineSandbox
     } else await mkdir(work, { recursive: true });
     const python = process.env.AGENT_RUNTIME_PYTHON || "python";
     await writeFile(path.join(bin, "python3"), `#!/bin/bash\nexec ${quote(bashPath(python))} "$@"\n`);
+    const gatewayBaseUrl = new URL("/v1", request.gatewayUrl).href;
+    const { engineMount } = request;
+    function nativePath(value: string) {
+      if (value === "/usr/local/lib/ontomato-pi/import.mjs") return pi;
+      if (value === "/usr/local/lib/ontomato-codex/launch.mjs") return codex;
+      if (!engineMount) return value;
+      const { sandboxDir, hostDir } = engineMount;
+      const file = portablePath(value);
+      if (file === sandboxDir) return hostDir;
+      if (!file.startsWith(`${sandboxDir}/`)) return value;
+      const relative = file.slice(sandboxDir.length + 1);
+      if (relative.split("/").includes("..")) throw new Error("Path outside the engine payload");
+      return path.join(hostDir, relative);
+    }
+    const egress = await request.egress?.bindLoopback();
     let engine: HarnessProcess | undefined;
     let closed: Promise<void> | undefined;
     let stopping: Promise<void> | undefined;
@@ -46,16 +61,18 @@ export function createWindowsSessionFactory(root?: string): SessionEngineSandbox
         workspace: portablePath(workspace), state: portablePath(state),
         skills: request.skills.map(({ name, directory }) => ({ name, directory: portablePath(directory) })),
       },
-      gatewayBaseUrl: new URL("/v1", request.gatewayUrl).href,
+      gatewayBaseUrl,
+      egressProxyUrl: egress?.url,
+      caBundlePath: request.egress?.caBundlePath,
       callbackBaseUrl: `http://${request.callback.host}:${request.callback.port}`,
       spawn(command, args, env) {
         if (engine || stopping) throw new Error("Open one engine per native session");
+        const program = command === "/usr/local/bin/node" ? process.execPath : nativePath(command);
+        const nativeArgs = args.map(nativePath);
         const incoming = new PassThrough(), outgoing = new PassThrough();
         const channel = Duplex.from({ readable: incoming, writable: outgoing });
         const pipe = `\\\\.\\pipe\\ontoplato-engine-${randomUUID()}`;
-        const nativeArgs = args.map(arg => arg === "/usr/local/lib/ontomato-pi/import.mjs" ? pi : arg === "/usr/local/lib/ontomato-codex/launch.mjs" ? codex : arg);
-        if (command === "/usr/local/bin/node") command = process.execPath;
-        const child = spawn(python, [launcher, command, ...nativeArgs], {
+        const child = spawn(python, [launcher, program, ...nativeArgs], {
           cwd: workspace, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
           env: {
             ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|PROGRAMFILES(?:\(X86\))?|TEMP|TMP|LOCALAPPDATA)$/i.test(key))),
@@ -94,7 +111,14 @@ export function createWindowsSessionFactory(root?: string): SessionEngineSandbox
         return engine;
       },
       stop() {
-        return stopping ??= (async () => { engine?.kill(); await closed; })();
+        return stopping ??= (async () => {
+          try {
+            engine?.kill();
+            await closed;
+          } finally {
+            await egress?.close();
+          }
+        })();
       },
     };
   };

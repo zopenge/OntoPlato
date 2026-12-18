@@ -352,7 +352,7 @@ test("collectMarketBuiltins extracts real repository targetPluginSpi and builtin
     "dsh",
     "pi",
   ]);
-  const tsxLoader = join(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+  const tsxLoader = pathToFileURL(join(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
   const script = `
     import { marketBuiltinsFileSchema } from ${JSON.stringify(pathToFileURL(join(repoRoot, "packages/contracts/src/market.ts")).href)};
     const parsed = marketBuiltinsFileSchema.parse(${JSON.stringify(collected)});

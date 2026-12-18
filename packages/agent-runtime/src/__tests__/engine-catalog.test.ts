@@ -1,13 +1,14 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runtimeEngineCatalogSchema } from "@ontomato/contracts/agent-runtime";
-import { createCodexPlugin } from "../adapters/codex";
+import { codexPlugin, createCodexPlugin } from "../adapters/codex";
 import type { HarnessPlugin } from "../adapters/contract";
 import { discoverInstalledHarnesses, loadCompiledHarnesses } from "../adapters/installed";
 import { piPlugin } from "../adapters/pi";
@@ -16,6 +17,11 @@ import { toolDisplay } from "../engine-turn";
 import { createRuntimeHttp } from "../http";
 import { runtimeLogging } from "../logging";
 import { AgentRuntime } from "../runtime";
+
+vi.mock("node:module", async importOriginal => {
+  const original = await importOriginal<typeof import("node:module")>();
+  return { ...original, findPackageJSON: vi.fn(original.findPackageJSON) };
+});
 
 function stubPlugin(
   id: string,
@@ -38,12 +44,94 @@ function stubPlugin(
 
 describe("runtime engine catalog", () => {
   const servers: Server[] = [];
+  const directories: string[] = [];
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    Object.defineProperty(process, "platform", platform);
     for (const server of servers.splice(0)) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+    await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+  });
+
+  async function nativeInstallation() {
+    const directory = await mkdtemp(join(tmpdir(), "native-engine-probe-"));
+    directories.push(directory);
+    const packageDirectory = join(directory, "node_modules", "@earendil-works", "pi-coding-agent");
+    await mkdir(join(packageDirectory, "dist", "bundle"), { recursive: true });
+    await writeFile(join(packageDirectory, "package.json"), JSON.stringify({
+      type: "module", exports: { ".": { import: "./dist/index.js" } },
+    }));
+    await writeFile(join(packageDirectory, "dist", "index.js"), "export {};\n");
+    // Redirect only package resolution so the installed checks still probe real files.
+    const findPackageJSON = nodeModule.findPackageJSON;
+    vi.spyOn(nodeModule, "findPackageJSON").mockImplementation((specifier, anchor) => {
+      expect(specifier).toBe("@earendil-works/pi-coding-agent");
+      expect(anchor).toBe(new URL("../adapters/pi/index.ts", import.meta.url).href);
+      return findPackageJSON(specifier, pathToFileURL(join(directory, "adapter.mjs")));
+    });
+    Object.defineProperty(process, "platform", { value: "win32" });
+    vi.stubEnv("ONTOPLATO_WIN10_DEV", "1");
+    return { directory, sdk: join(packageDirectory, "dist", "bundle", "index.js") };
+  }
+
+  it("requires the resolved PI SDK bundle on disk in native Windows development", async () => {
+    const { sdk } = await nativeInstallation();
+    expect(await piPlugin.installed()).toBe(false);
+    await writeFile(sdk, "throw new Error('Installation probing must not load the PI SDK');\n");
+    expect(await piPlugin.installed()).toBe(true);
+    await rm(sdk);
+    expect(await piPlugin.installed()).toBe(false);
+  });
+
+  it("discovers native Windows engines from the PI SDK bundle and configured Codex file", async () => {
+    const { directory, sdk } = await nativeInstallation();
+    await writeFile(sdk, "export {};\n");
+    const executable = join(directory, "Codex CLI.cmd");
+    await writeFile(executable, "@echo off\r\n");
+    vi.stubEnv("CODEX_EXE", executable);
+
+    const registry = await discoverInstalledHarnesses();
+    expect(registry.get("pi").id).toBe("pi");
+    expect(registry.get("codex").id).toBe("codex");
+  });
+
+  it("requires a configured Codex file for the native default without overriding explicit plugins", async () => {
+    const { directory } = await nativeInstallation();
+    const present = join(directory, "codex.exe");
+    const missing = join(directory, "missing.exe");
+    await writeFile(present, "fixture\n");
+    vi.stubEnv("CODEX_EXE", present);
+    expect(await codexPlugin.installed()).toBe(true);
+    expect(await createCodexPlugin(missing, join(directory, "launch.mjs")).installed()).toBe(false);
+    vi.stubEnv("CODEX_EXE", missing);
+    expect(await codexPlugin.installed()).toBe(false);
+    expect(await createCodexPlugin(present).installed()).toBe(true);
+    delete process.env.CODEX_EXE;
+    expect(await codexPlugin.installed()).toBe(false);
+  });
+
+  it.each([
+    { platform: "win32", enabled: undefined },
+    { platform: "win32", enabled: "0" },
+    { platform: "linux", enabled: "1" },
+  ])("keeps container probes on $platform with native development set to $enabled", async ({ platform, enabled }) => {
+    const { directory, sdk } = await nativeInstallation();
+    await writeFile(sdk, "export {};\n");
+    const executable = join(directory, "codex.exe");
+    await writeFile(executable, "fixture\n");
+    vi.stubEnv("CODEX_EXE", executable);
+    if (enabled === undefined) delete process.env.ONTOPLATO_WIN10_DEV;
+    else vi.stubEnv("ONTOPLATO_WIN10_DEV", enabled);
+    Object.defineProperty(process, "platform", { value: platform });
+
+    const containerPi = await access("/usr/local/lib/ontomato-pi/import.mjs").then(() => true, () => false);
+    const containerCodex = await access("/usr/local/lib/ontomato-codex/bin/codex").then(() => true, () => false);
+    expect(await piPlugin.installed()).toBe(containerPi);
+    expect(await codexPlugin.installed()).toBe(containerCodex);
   });
 
   it("discovers every compiled adapter directory with the default engine first", async () => {
@@ -151,8 +239,11 @@ describe("runtime engine catalog", () => {
       await writeFile(present, "#!/bin/sh\n");
       expect(await createCodexPlugin(present).installed()).toBe(true);
       expect(await createCodexPlugin(join(dir, "missing")).installed()).toBe(false);
-      await expect(createCodexPlugin(join(present, "nested")).installed()).rejects.toMatchObject({
-        code: "ENOTDIR",
+      const nested = createCodexPlugin(join(present, "nested")).installed();
+      if (process.platform === "win32") expect(await nested).toBe(false);
+      else await expect(nested).rejects.toMatchObject({ code: "ENOTDIR" });
+      await expect(createCodexPlugin("\0").installed()).rejects.toMatchObject({
+        code: "ERR_INVALID_ARG_VALUE",
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -195,7 +286,7 @@ describe("runtime engine catalog", () => {
   });
 
   it("loads only the default export of each adapter directory and rejects missing default exports", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "engine-default-export-"));
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "engine-default-export-"));
     try {
       const validDir = join(dir, "alpha");
       await mkdir(validDir, { recursive: true });

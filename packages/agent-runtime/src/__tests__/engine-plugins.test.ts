@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { codeLimitsSchema } from "@ontomato/contracts/agent-runtime-code";
 import {
   ENGINE_PLUGIN_ADAPTER_JSON_MAX_BYTES,
   ENGINE_PLUGIN_DECLARATION_PATH,
@@ -37,6 +38,7 @@ import { createRuntimeHttp } from "../http";
 import type { AgentRuntime } from "../runtime";
 import { prepareCodeSandboxMounts, resolveEngineSandboxMountLine } from "../sandbox/mounts";
 import { RuntimeStore, type EngineUsageSummary } from "../store";
+import { createWindowsSessionFactory } from "../windows-session";
 
 interface ZipInputEntry {
   name: string;
@@ -183,9 +185,10 @@ function buildEnginePluginZip(options: BuildEngineZipOptions = {}): {
   };
   const indexSource =
     options.indexSource ??
-    `export default function createPlugin(ctx) {
+    `const engineId = await Promise.resolve(${JSON.stringify(engineId)});
+export default function createPlugin(ctx) {
   return {
-    id: ${JSON.stringify(engineId)},
+    id: engineId,
     displayName: ${JSON.stringify(displayName)},
     installed: async () => true,
     importsHistory: true,
@@ -247,7 +250,7 @@ describe("slim execution engine plugins", () => {
   const servers: Server[] = [];
 
   async function makeTempDir(prefix = "engine-plugin-test-"): Promise<string> {
-    const dir = await mkdtemp(path.join(tmpdir(), prefix));
+    const dir = await mkdtemp(path.join(await realpath(tmpdir()), prefix));
     dirs.push(dir);
     return dir;
   }
@@ -281,7 +284,10 @@ describe("slim execution engine plugins", () => {
     const extracted = path.join(work, "out");
     await extractEnginePluginZip(zipPath, extracted);
     expect(existsSync(markerFile)).toBe(false);
-    expect((await stat(path.join(extracted, "payload/bin/runner"))).mode & 0o111).not.toBe(0);
+    expect(await readFile(path.join(extracted, "payload/bin/runner"), "utf8")).toBe("#!/bin/sh\necho ok\n");
+    if (process.platform !== "win32") {
+      expect((await stat(path.join(extracted, "payload/bin/runner"))).mode & 0o111).not.toBe(0);
+    }
     expect(await readFile(path.join(extracted, "payload/stored.txt"), "utf8")).toBe("plain-stored");
     const writtenManifest = JSON.parse(await readFile(path.join(extracted, MARKET_MANIFEST_NAME), "utf8")) as {
       checksum: string;
@@ -375,6 +381,50 @@ describe("slim execution engine plugins", () => {
       20001,
     );
     expect(codePrepared.mounts.join("\n")).not.toContain(ENGINE_PLUGIN_SANDBOX_DIR);
+  });
+
+  it.skipIf(process.platform !== "win32")("launches a discovered script-only adapter from its selected Windows payload", async () => {
+    const root = await makeTempDir();
+    const plugins = [stubBuiltIn("pi", "PI", true)];
+    const manager = new EnginePluginManager(root, {} as RuntimeStore, new HarnessRegistry(plugins));
+    const adapter = buildEnginePluginZip({
+      engineId: "script-only", displayName: "Script Only",
+      indexSource: `import { stat } from "node:fs/promises";
+        export default ({ hostDir, sandboxDir }) => ({
+          id: "script-only", displayName: "Script Only", importsHistory: false, nativeTools: [],
+          describeTool: () => ({ kind: "other" }),
+          installed: async () => (await stat(hostDir + "/run engine.mjs")).isFile(),
+          async open({ sandbox }) {
+            const child = sandbox.spawn("/usr/local/bin/node", [sandboxDir + "/run engine.mjs", sandboxDir + "-other"], {});
+            if (await child.exited !== 0) throw new Error("Adapter did not launch");
+            return { engineRef: "opened", async close() {} };
+          },
+        });`,
+      extraFiles: [{ path: "payload/run engine.mjs", content: `import { writeFileSync } from "node:fs";
+        writeFileSync("outputs/argument.txt", process.argv[2]);` }],
+    });
+    const file = path.join(root, "script.zip");
+    await writeFile(file, adapter.zip);
+    await manager.stage(file, { operation: "install" });
+    const { registry } = await discoverHarnessesWithPlugins({ root, plugins });
+    const limits = codeLimitsSchema.parse({});
+    const sandbox = await createWindowsSessionFactory(root)({
+      scope: { hostId: "fixture", domainId: "fixture" }, sessionId: "fixture", workspaceId: null,
+      sessionDirectory: path.join(root, "session"), skills: [], limits,
+      gatewayUrl: "http://127.0.0.1:12345/v1", callback: { host: "127.0.0.1", port: 12346 },
+      engineMount: registry.sandboxMount(adapter.engineId),
+    });
+    try {
+      const engine = registry.get(adapter.engineId);
+      const session = await engine.open({
+        sessionId: "fixture", domainId: "fixture", engineRef: null, previousContext: null, sandbox,
+        directories: sandbox.directories, prompt: { system: "" }, tools: [], engineTools: false, limits,
+        model: { baseUrl: sandbox.gatewayBaseUrl, token: "fixture", model: "fixture", contextWindow: 4096, maxOutputTokens: null },
+        language: "en", signal: new AbortController().signal,
+      });
+      await session.close();
+      expect(await readFile(path.join(sandbox.hostWorkspace, "outputs/argument.txt"), "utf8")).toBe("/opt/ontoplato-engine-other");
+    } finally { await sandbox.stop(); }
   });
 
   it("runs full HTTP lifecycle: auth, preflight, stage, pure-pointer slots, startup load, upgrade, conflict guards, and uninstall", async () => {

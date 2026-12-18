@@ -28,6 +28,7 @@ test("service credentials persist in the native data root and callbacks follow t
   assert.ok(first.AGENT_RUNTIME_SERVICE_TOKEN);
   assert.equal(first.AGENT_RUNTIME_SERVICE_TOKEN, second.AGENT_RUNTIME_SERVICE_TOKEN);
   assert.equal(first.POSTGRES_PASSWORD, "local-test-value");
+  assert.equal(first.EPISTEME_PYTHON, join(root, "python.exe"));
   assert.equal(first.DATABASE_URL, undefined);
   assert.equal(existsSync(join(root, ".secrets")), false);
   assert.ok(existsSync(join(root, "data/win10/.secrets/auth.env")));

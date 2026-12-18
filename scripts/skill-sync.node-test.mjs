@@ -90,7 +90,7 @@ test("an installed skill takes the instance's copy, keeps its application.yml, a
 
     await assert.rejects(runQuery(skills, base, workspace), (error) => {
       assert.match(error.stderr, /OntoPlato skills were updated to match .*: ontoplato-query\./u);
-      assert.match(error.stderr, /ontoplato-query\/SKILL\.md again, then rerun the command/u);
+      assert.match(error.stderr, /ontoplato-query[\\/]SKILL\.md again, then rerun the command/u);
       return true;
     });
     const installed = path.join(skills, "ontoplato-query");
@@ -141,7 +141,7 @@ test("syncing a bundle-installed skill never drops a per-skill application.yml o
         env: { PATH: process.env.PATH },
       }),
       (error) => {
-        assert.match(error.stderr, /ontoplato-query\/SKILL\.md again/u);
+        assert.match(error.stderr, /ontoplato-query[\\/]SKILL\.md again/u);
         return true;
       },
     );

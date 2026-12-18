@@ -64,7 +64,11 @@ await writeFile(catalog, JSON.stringify({ models: [{
   apply_patch_tool_type: nativeTools ? "freeform" : null,
 }] }));
 const string = JSON.stringify;
-const fixed = await readFile(new URL("./config.toml", import.meta.url), "utf8");
+let fixed = await readFile(new URL("./config.toml", import.meta.url), "utf8");
+if (nativeWindows) {
+  fixed = fixed.replace(/^(include_only\s*=\s*\[)/m,
+    '$1"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "PYTHONUTF8", ');
+}
 await writeFile(configPath,
   `model = ${string(model.model)}\nmodel_catalog_json = ${string(catalog)}\n` + fixed + `
 [model_providers.ontomato]
@@ -78,8 +82,6 @@ stream_max_retries = 0
 
 [mcp_servers]
 `);
-if (nativeWindows) await writeFile(configPath, (await readFile(configPath, "utf8"))
-  .replace('"BASH_ENV"]', '"BASH_ENV", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "PYTHONUTF8"]'));
 process.chdir(codexHome);
 const args = [binary, "app-server", "--stdio", "--strict-config", "-c", `features.shell_tool=${nativeTools}`];
 if (nativeWindows) {

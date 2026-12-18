@@ -24,7 +24,7 @@ export function serviceEnvironment(config) {
     PATH: [dirname(tools.node), join(tools.javaHome, "bin"), tools.pnpm && dirname(tools.pnpm), process.env.PATH].filter(Boolean).join(";"),
     JAVA_HOME: tools.javaHome, NODE_ENV: "development", ONTOPLATO_WIN10_DEV: "1",
     POSTGRES_PASSWORD: readFileSync(join(dirs.data, "postgres.password"), "utf8").trim(),
-    AGENT_RUNTIME_PYTHON: tools.python, CODEX_EXE: tools.codex, GIT_BASH: tools.bash,
+    AGENT_RUNTIME_PYTHON: tools.python, EPISTEME_PYTHON: tools.python, CODEX_EXE: tools.codex, GIT_BASH: tools.bash,
     PYTHONUTF8: "1", LITELLM_LOCAL_MODEL_COST_MAP: "True",
     ONTOMATO_SKILLS_DIR: join(dirs.data, "built-skills"),
   });

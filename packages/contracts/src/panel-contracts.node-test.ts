@@ -1404,6 +1404,29 @@ test("direct task reads use the registered source, parameters and result envelop
   assert.deepEqual(productPanelReadResponseSchema.parse({ status: "ready", value: row }), { status: "ready", value: row });
 });
 
+test("Interface direct reads declare only the panel list query", async () => {
+  const { directProjectionDataSchema, directReadDeclaration } = await import("./panel-projection");
+  const projection = { inputs: {}, data: {} } as Parameters<typeof directReadDeclaration>[0];
+  const query = directProjectionDataSchema.parse({
+    source: { type: { kind: "Interface", id: "Facility" } },
+    read: "query",
+    params: {},
+  });
+  const method = directProjectionDataSchema.parse({
+    source: { type: { kind: "Interface", id: "Facility" } },
+    read: "listActive",
+    params: { region: { literal: "east" } },
+  });
+
+  assert.deepEqual(directReadDeclaration(projection, query), {
+    source: "type",
+    parameterMode: "fixed",
+    params: { search: "keyword", page: "page", size: "size", filters: "recordFilters", sort: "recordSort" },
+    result: "panelRecordQuery",
+  });
+  assert.equal(directReadDeclaration(projection, method), undefined);
+});
+
 test("the current projection response admits named direct reads through the frame's binding keys", () => {
   const taskId = "11111111-1111-4111-8111-111111111111";
   const projection = {
@@ -2413,7 +2436,9 @@ test("an upload declaration names JSON Pointer file inputs whose values are stag
     locale: "en",
     files: [
       { path: "main.py", content: "# ontomato-python:2\nprint('ok')" },
-      { path: "_uploads/doc/sample.pdf", content: Buffer.from("%PDF-1.4").toString("base64"), encoding: "base64" as const },
+    ],
+    uploadedFiles: [
+      { path: "_uploads/doc/sample.pdf", size: 8 },
     ],
     entry: "main.py",
     arguments: [],
@@ -2425,7 +2450,19 @@ test("an upload declaration names JSON Pointer file inputs whose values are stag
   assert.equal(codeExecutionRequestSchema.safeParse(baseCodeExec).success, true);
   assert.equal(codeExecutionRequestSchema.safeParse({
     ...baseCodeExec,
-    files: [{ path: "main.py", content: Buffer.from("print(1)").toString("base64"), encoding: "base64" }],
+    files: [{ path: "_uploads/doc/sample.pdf", content: Buffer.from("%PDF-1.4").toString("base64"), encoding: "base64" }],
+    uploadedFiles: undefined,
+  }).success, false);
+  assert.equal(codeExecutionRequestSchema.safeParse({
+    ...baseCodeExec,
+    uploadedFiles: [{ path: "main.py", size: 8 }],
+  }).success, false);
+  assert.equal(codeExecutionRequestSchema.safeParse({
+    ...baseCodeExec,
+    files: [
+      { path: "main.py", content: "# ontomato-python:2\nprint('ok')" },
+      { path: "_uploads/doc/sample.pdf", content: "duplicate" },
+    ],
   }).success, false);
   for (const bad of ["_uploads", "_uploads/doc/file.pdf", "query_runtime.py"]) {
     assert.equal(functionFilePathSchema.safeParse(bad).success, false);

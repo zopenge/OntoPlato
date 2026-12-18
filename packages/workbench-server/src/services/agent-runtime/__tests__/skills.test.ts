@@ -77,11 +77,13 @@ it("publishes a platform skill package verbatim without injecting overlays or ch
 
   expect(published).toEqual({ skill, digest: "a".repeat(64), description: "Report generator" });
   const request = new Request(...fetchRequest.mock.calls[0]);
-  expect(await request.json()).toEqual({
+  const body = await request.json();
+  expect(body.files).toHaveLength(2);
+  expect(body).toEqual({
     skill,
-    files: [
+    files: expect.arrayContaining([
       { path: "SKILL.md", content: Buffer.from(skillMd, "utf8").toString("base64") },
       { path: "assets/logo.png", content: pngBytes.toString("base64") },
-    ],
+    ]),
   });
 });

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import AdmZip from "adm-zip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { overrideContentPaths } from "../../../content/layout";
@@ -679,8 +679,8 @@ describe("market staging", () => {
     // Cross-timezone verification: TZ=UTC and TZ=Asia/Shanghai must yield byte-identical archives and sha256.
     const testDir = dirname(fileURLToPath(import.meta.url));
     const repoRoot = resolve(testDir, "../../../../../..");
-    const manifestModule = resolve(testDir, "../manifest.ts");
-    const tsxLoader = resolve(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs");
+    const manifestModule = new URL("../manifest.ts", import.meta.url).href;
+    const tsxLoader = pathToFileURL(resolve(repoRoot, "packages/contracts/node_modules/tsx/dist/loader.mjs")).href;
     const script = `
       import { createMarketPackage, marketArtifactChecksum } from ${JSON.stringify(manifestModule)};
       const bytes = createMarketPackage(

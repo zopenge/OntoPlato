@@ -7,6 +7,7 @@ import { productPanelReadRequestSchema } from "@ontomato/contracts/panel-host";
 import { registeredContent } from "../../../../../../packages/platform-web/src/__tests__/builtin-panel-fixture";
 import { OPS_DIAGNOSIS_KIND } from "@ontomato/contracts/ops-diagnosis";
 import { agentHostAgentListSchema, agentHostSessionPageSchema } from "@ontomato/contracts/agent-host";
+import { homeStateSchema } from "@ontomato/contracts/platform-home";
 import type { WorkbenchAppearance } from "@ontomato/contracts/workbench-appearance";
 import { platformAuth } from "@ontomato/platform-core";
 import { APPLICATION_OPEN_PATH, applicationOpenResponseSchema } from "@ontomato/contracts/product-panels";
@@ -89,6 +90,9 @@ const OPS_DIAGNOSIS_AGENT = {
   attachments: { files: true, images: true },
 };
 const NODE_ANSWERS: Readonly<Record<string, unknown>> = {
+  "GET /platform/home": homeStateSchema.parse({
+    favorites: [], dashboardIds: [], railDefaults: [], recentApplications: [], recentConversations: [],
+  }),
   "GET /assistant/agents": agentHostAgentListSchema.parse({ agents: [AGENT, OPS_DIAGNOSIS_AGENT] }),
   "GET /assistant/sessions": agentHostSessionPageSchema.parse({ sessions: [], nextCursor: null }),
   "GET /workbench-appearance": { brand: { name: "Ontomato", subtitle: "", logo: "" } } satisfies WorkbenchAppearance,
