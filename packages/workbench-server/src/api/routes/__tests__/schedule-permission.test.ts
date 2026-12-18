@@ -1,6 +1,7 @@
 import express from "express";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { listenForFetch } from "../../../../../../scripts/vitest-http-fixture";
 import { scheduleApplicationsRouter } from "../schedule-applications";
 import { readTriggerApplications } from "../../../services/scheduling/applications";
 import { platformScheduleErrorSchema, platformScheduleFormSchema } from "@ontomato/contracts/platform-schedules";
@@ -37,7 +38,7 @@ beforeEach(async () => {
   });
   app.use("/api/platform/schedule-applications", scheduleApplicationsRouter);
   server = createServer(app);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  await listenForFetch(server);
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No address");
   base = `http://127.0.0.1:${address.port}/api/platform/schedule-applications/operations`;

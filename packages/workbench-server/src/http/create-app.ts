@@ -36,6 +36,7 @@ import { createDatagovSessionRouter } from "../api/routes/datagov-session";
 import { createDomainMembersRouter } from "../api/routes/domain-members";
 import { scheduleApplicationsRouter, scheduleExecutionStatus } from "../api/routes/schedule-applications";
 import { startAssistantReconciliation } from "../services/assistant/service";
+import { startOwnerAppMigration } from "../services/app-builder/owner-app-migration";
 import { registerAssistantSkills } from "../services/assistant/skills";
 import {
   readAssistantTurnEvidence,
@@ -338,6 +339,7 @@ export async function startWorkbench(
 
   startArtifactCleanupScheduler();
   startAssistantReconciliation();
+  startOwnerAppMigration();
   logger.info(tApp("foundation.log.boot.cleanupStarted"));
   const host = process.platform === "win32" && process.env.ONTOPLATO_WIN10_DEV === "1" ? "127.0.0.1" : undefined;
   const server = app.listen({ port, host }, () => {
